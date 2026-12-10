@@ -1325,8 +1325,13 @@
             +       '<input type="text" id="set-gdrive-client-id" class="input" placeholder="1234567890-xxxx.apps.googleusercontent.com" value="' + esc(dSt.clientId || '') + '">'
             +       '<span style="font-size:0.78rem;color:var(--text-soft);">Aktuelle App-Adresse für Google Cloud „Autorisierte JavaScript-Ursprünge“: <code>' + esc(originHint) + '</code></span>'
             +     '</div>'
+            +     '<div class="field">'
+            +       '<label for="set-gdrive-email-hint">Backbuch-Google-Konto (E-Mail-Adresse – verhindert falsches Standard-Konto auf dem Handy)</label>'
+            +       '<input type="email" id="set-gdrive-email-hint" class="input" placeholder="mein.backbuch@gmail.com" value="' + esc(dSt.preferredEmail || dSt.userEmail || '') + '" autocomplete="email">'
+            +       '<span style="font-size:0.78rem;color:var(--text-soft);">Trage hier die Gmail-Adresse deines Backbuch-Kontos ein, damit Google auf dem Handy nicht automatisch dein privates Hauptkonto auswählt.</span>'
+            +     '</div>'
             +     '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">'
-            +       '<button type="submit" class="btn btn-primary" id="btn-gdrive-connect">' + (driveActive ? '🔄 Mit Google neu verbinden' : '☁️ Mit Google verbinden') + '</button>'
+            +       '<button type="submit" class="btn btn-primary" id="btn-gdrive-connect">' + (driveActive ? '🔄 Google-Konto wechseln / neu verbinden' : '☁️ Mit Google verbinden') + '</button>'
             +       (driveActive ? '<button type="button" class="btn btn-soft" id="btn-gdrive-sync-now">🔄 Jetzt synchronisieren</button>' : '')
             +       (driveActive && serverOn ? '<button type="button" class="btn btn-sage" id="btn-gdrive-migrate">📤 Lokale Rezepte &amp; Fotos nach Drive übertragen</button>' : '')
             +       (dSt.enabled ? '<button type="button" class="btn btn-danger btn-sm" id="btn-gdrive-disconnect">Trennen (zurück zu Lokal)</button>' : '')

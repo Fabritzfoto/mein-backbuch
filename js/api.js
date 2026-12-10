@@ -2,11 +2,36 @@
     'use strict';
 
     var LOCAL_STORAGE_KEY = 'mein_backbuch_state_v1';
+    var PENDING_OFFLINE_KEY = 'mein_backbuch_pending_drive_sync_v1';
     var MOBILE_GEMINI_KEY_STORAGE = 'mein_backbuch_mobile_gemini_v1';
     var saveTimer = null;
     var serverAvailable = false;
     var statusCallback = null;
     var remoteMergeCallback = null;
+
+    function hasPendingOfflineSync() {
+        try { return localStorage.getItem(PENDING_OFFLINE_KEY) === '1'; } catch (e) { return false; }
+    }
+
+    function setPendingOfflineSync(flag) {
+        try {
+            if (flag) localStorage.setItem(PENDING_OFFLINE_KEY, '1');
+            else localStorage.removeItem(PENDING_OFFLINE_KEY);
+        } catch (e) { }
+    }
+
+    function readCachedLocalState() {
+        try {
+            var raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+            if (raw) {
+                var parsed = JSON.parse(raw);
+                if (parsed && Array.isArray(parsed.recipes)) {
+                    return normalizeState(parsed);
+                }
+            }
+        } catch (e) { }
+        return null;
+    }
 
     function setStatusCallback(fn) {
         statusCallback = fn;
@@ -59,34 +84,48 @@
     async function loadState() {
         await checkHealth();
 
-        // 1. If Google Drive mode is enabled and session token is active (or silently renewable)
+        // 1. If Google Drive mode is enabled: reuse cached token or attempt automatic silent reconnect
         if (global.BackbuchGDrive && global.BackbuchGDrive.isEnabled()) {
             try {
                 if (!global.BackbuchGDrive.isSignedIn()) {
-                    // Try silent refresh only if GIS already available; otherwise use cached read view until user taps reconnect
-                    if (global.google && global.google.accounts) {
-                        await global.BackbuchGDrive.requestAccessToken(false);
-                    }
+                    notifyStatus('saving', '☁️ Verbinde automatisch …');
+                    await global.BackbuchGDrive.trySilentReconnect();
                 }
                 if (global.BackbuchGDrive.isSignedIn()) {
                     notifyStatus('saving', 'Lade aus Google Drive …');
+                    var cachedBefore = readCachedLocalState();
+                    var pendingOffline = hasPendingOfflineSync();
                     var gd = await global.BackbuchGDrive.loadState();
                     if (gd && gd.initialized && gd.state) {
                         var normDrive = normalizeState(gd.state);
+                        if (pendingOffline && cachedBefore && global.BackbuchSync) {
+                            var mergedStart = global.BackbuchSync.mergeStates(cachedBefore, normDrive);
+                            normDrive = normalizeState(mergedStart.mergedState);
+                            await global.BackbuchGDrive.saveState(normDrive);
+                        }
+                        setPendingOfflineSync(false);
                         saveToLocalStorage(normDrive);
                         notifyStatus('saved', '☁️ Google Drive ✓');
                         return normDrive;
                     }
-                    var initialDrive = global.BackbuchSeed.createInitialState();
+                    var initialDrive = cachedBefore || global.BackbuchSeed.createInitialState();
                     await global.BackbuchGDrive.saveState(initialDrive);
+                    setPendingOfflineSync(false);
                     saveToLocalStorage(initialDrive);
                     notifyStatus('saved', '☁️ Google Drive ✓');
                     return initialDrive;
                 }
             } catch (eDrive) {
                 console.warn('Google Drive konnte beim Start nicht geladen werden:', eDrive);
-                notifyStatus('error', '☁️ Bitte verbinden');
             }
+
+            // Drive enabled, currently offline/not yet silently signed in -> show latest cached Drive snapshot first!
+            var cachedDrive = readCachedLocalState();
+            if (cachedDrive) {
+                notifyStatus('error', '☁️ Bitte verbinden');
+                return cachedDrive;
+            }
+            notifyStatus('error', '☁️ Bitte verbinden');
         }
 
         // 2. Local Backbuch.exe server
@@ -182,8 +221,12 @@
         // 1. Central Google Drive storage mode
         if (global.BackbuchGDrive && global.BackbuchGDrive.isEnabled()) {
             if (!global.BackbuchGDrive.isSignedIn()) {
+                await global.BackbuchGDrive.trySilentReconnect();
+            }
+            if (!global.BackbuchGDrive.isSignedIn()) {
+                setPendingOfflineSync(true);
                 notifyStatus('error', '☁️ Nicht angemeldet');
-                return { ok: false, authRequired: true, error: 'Bitte kurz mit Google verbinden, damit die Änderungen in Google Drive gespeichert werden.' };
+                return { ok: false, authRequired: true, error: 'Lokal zwischengespeichert – bitte kurz mit Google verbinden, um in Drive zu sichern.' };
             }
             notifyStatus('saving', '☁️ Speichere in Drive …');
             try {
@@ -191,12 +234,14 @@
                 if (gdRes && gdRes.mergedFromRemote && gdRes.state && typeof remoteMergeCallback === 'function') {
                     remoteMergeCallback(normalizeState(gdRes.state));
                 }
+                setPendingOfflineSync(false);
                 // Keep local read-cache fresh
                 saveToLocalStorage(gdRes.state || state);
                 notifyStatus('saved', '☁️ Google Drive ✓');
                 return gdRes;
             } catch (errDrive) {
                 console.error('Google Drive Speichern fehlgeschlagen:', errDrive);
+                setPendingOfflineSync(true);
                 notifyStatus('error', errDrive.message === 'AUTH_EXPIRED' ? '☁️ Sitzung abgelaufen' : '☁️ Sync-Fehler');
                 return { ok: false, authRequired: errDrive.message === 'AUTH_EXPIRED', error: errDrive.message };
             }
@@ -227,12 +272,20 @@
     }
 
     async function syncDriveNow(currentState) {
+        if (!global.BackbuchGDrive || !global.BackbuchGDrive.isEnabled()) {
+            return { ok: false, authRequired: false };
+        }
+        if (!global.BackbuchGDrive.isSignedIn()) {
+            await global.BackbuchGDrive.trySilentReconnect();
+        }
         if (!isDriveActive()) {
             return { ok: false, authRequired: true };
         }
         notifyStatus('saving', '☁️ Synchronisiere …');
         try {
-            var res = await global.BackbuchGDrive.syncNow(currentState);
+            var pushPending = hasPendingOfflineSync();
+            var res = await global.BackbuchGDrive.syncNow(currentState, pushPending);
+            setPendingOfflineSync(false);
             notifyStatus('saved', '☁️ Google Drive ✓');
             if (res && res.state) {
                 var norm = normalizeState(res.state);

@@ -1475,6 +1475,8 @@
             gdriveForm.addEventListener('submit', async function (e) {
                 e.preventDefault();
                 var cid = main.querySelector('#set-gdrive-client-id').value.trim();
+                var emailHintEl = main.querySelector('#set-gdrive-email-hint');
+                var emailHint = emailHintEl ? emailHintEl.value.trim() : '';
                 if (!cid) {
                     toast('Bitte zuerst deine Google OAuth Client-ID eintragen.');
                     return;
@@ -1482,7 +1484,7 @@
                 var btn = main.querySelector('#btn-gdrive-connect');
                 if (btn) btn.disabled = true;
                 try {
-                    await global.BackbuchGDrive.connectInteractive(cid);
+                    await global.BackbuchGDrive.connectInteractive(cid, emailHint);
                     toast('☁️ Mit Google Drive verbunden! Lade Rezepte …');
                     state = await global.BackbuchApi.loadState();
                     applyTheme();
@@ -2331,12 +2333,17 @@
         }
         if (!global.BackbuchGDrive.isSignedIn()) {
             try {
-                await global.BackbuchGDrive.connectInteractive();
-                state = await global.BackbuchApi.loadState();
+                await global.BackbuchGDrive.reconnectQuick();
+                var synced = await global.BackbuchApi.syncDriveNow(state);
+                if (synced && synced.ok && synced.state) {
+                    state = synced.state;
+                } else {
+                    state = await global.BackbuchApi.loadState();
+                }
                 applyTheme();
                 updateSidebarBadges();
                 updateDriveAuthBanner();
-                toast('☁️ Verbunden & aktualisiert!');
+                toast(synced && synced.pushedLocal ? '☁️ Verbunden & offline Änderungen hochgeladen!' : '☁️ Verbunden & aktualisiert!');
                 renderCurrentView();
             } catch (e) {
                 toast('Google-Anmeldung: ' + e.message);
@@ -2344,6 +2351,7 @@
             return;
         }
         var res = await global.BackbuchApi.syncDriveNow(state);
+        updateDriveAuthBanner();
         if (res && res.ok) {
             if (res.mergedFromRemote && res.state) {
                 state = res.state;
@@ -2351,11 +2359,12 @@
                 updateSidebarBadges();
                 toast('🔄 Neue Änderungen aus Google Drive geladen!');
                 renderCurrentView();
+            } else if (res.pushedLocal) {
+                toast('☁️ Änderungen in Google Drive synchronisiert!');
             } else {
                 toast('☁️ Alles auf dem neuesten Stand!');
             }
         } else if (res && res.authRequired) {
-            updateDriveAuthBanner();
             toast('Bitte kurz erneut mit Google verbinden.');
         }
     }
@@ -2404,17 +2413,20 @@
         updateSidebarBadges();
         updateDriveAuthBanner();
 
-        // Auto-refresh from Google Drive when returning to the app on phone/PC
+        // Auto-refresh from Google Drive when returning to the app on phone/PC (also attempts silent token renewal)
         document.addEventListener('visibilitychange', function () {
-            if (!document.hidden && global.BackbuchApi.isDriveActive()) {
+            if (!document.hidden && global.BackbuchGDrive && global.BackbuchGDrive.isEnabled()) {
                 global.BackbuchApi.syncDriveNow(state).then(function (res) {
+                    updateDriveAuthBanner();
                     if (res && res.ok && res.mergedFromRemote && res.state) {
                         state = res.state;
                         updateSidebarBadges();
                         toast('🔄 Neue Änderungen aus Google Drive geladen!');
                         renderCurrentView();
                     }
-                }).catch(function () { });
+                }).catch(function () {
+                    updateDriveAuthBanner();
+                });
             }
         });
 

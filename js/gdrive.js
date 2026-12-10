@@ -2,7 +2,7 @@
     'use strict';
 
     var CONFIG_KEY = 'mein_backbuch_gdrive_cfg_v1';
-    var SESSION_TOKEN_KEY = 'mein_backbuch_gdrive_token_v1';
+    var TOKEN_STORAGE_KEY = 'mein_backbuch_gdrive_token_v1';
     var IMG_CACHE_NAME = 'backbuch-drive-img-v1';
     var DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email';
     var ROOT_FOLDER_NAME = 'MeinBackbuch';
@@ -12,6 +12,9 @@
 
     var fetchImpl = function () { return global.fetch.apply(global, arguments); };
     var gisLoadPromise = null;
+    var pendingSilentPromise = null;
+    var proactiveRefreshTimer = null;
+    var lastSilentFailureReason = '';
     var tokenClient = null;
     var accessToken = '';
     var tokenExpiresAt = 0;
@@ -30,6 +33,7 @@
         var base = {
             enabled: false,
             clientId: defaultCid,
+            preferredEmail: '',
             userEmail: '',
             rootFolderId: '',
             imagesFolderId: '',
@@ -57,21 +61,53 @@
         return next;
     }
 
+    function clearProactiveRefresh() {
+        if (proactiveRefreshTimer) {
+            clearTimeout(proactiveRefreshTimer);
+            proactiveRefreshTimer = null;
+        }
+    }
+
+    function scheduleProactiveRefresh() {
+        clearProactiveRefresh();
+        if (!isEnabled() || !accessToken || !tokenExpiresAt) return;
+        var msUntilRefresh = (tokenExpiresAt - Date.now()) - 240000; // 4 min before expiry
+        if (msUntilRefresh < 15000) msUntilRefresh = 15000;
+        proactiveRefreshTimer = setTimeout(function () {
+            proactiveRefreshTimer = null;
+            if (isEnabled()) {
+                trySilentReconnect().catch(function () { });
+            }
+        }, msUntilRefresh);
+    }
+
     function loadSessionToken() {
         if (accessToken && Date.now() < tokenExpiresAt - 60000) {
             return accessToken;
         }
         try {
-            var raw = sessionStorage.getItem(SESSION_TOKEN_KEY);
+            var raw = localStorage.getItem(TOKEN_STORAGE_KEY);
+            if (!raw && typeof sessionStorage !== 'undefined') {
+                // One-time migration from legacy sessionStorage
+                raw = sessionStorage.getItem(TOKEN_STORAGE_KEY);
+                if (raw) {
+                    localStorage.setItem(TOKEN_STORAGE_KEY, raw);
+                    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+                }
+            }
             if (raw) {
                 var parsed = JSON.parse(raw);
                 if (parsed && parsed.token && parsed.expiresAt && Date.now() < parsed.expiresAt - 60000) {
                     accessToken = parsed.token;
                     tokenExpiresAt = parsed.expiresAt;
+                    scheduleProactiveRefresh();
                     return accessToken;
                 }
+                localStorage.removeItem(TOKEN_STORAGE_KEY);
             }
         } catch (e) { }
+        accessToken = '';
+        tokenExpiresAt = 0;
         return '';
     }
 
@@ -80,9 +116,14 @@
         tokenExpiresAt = token ? (Date.now() + (Number(expiresInSec) || 3500) * 1000) : 0;
         try {
             if (token) {
-                sessionStorage.setItem(SESSION_TOKEN_KEY, JSON.stringify({ token: token, expiresAt: tokenExpiresAt }));
+                localStorage.setItem(TOKEN_STORAGE_KEY, JSON.stringify({ token: token, expiresAt: tokenExpiresAt }));
+                scheduleProactiveRefresh();
             } else {
-                sessionStorage.removeItem(SESSION_TOKEN_KEY);
+                localStorage.removeItem(TOKEN_STORAGE_KEY);
+                clearProactiveRefresh();
+            }
+            if (typeof sessionStorage !== 'undefined') {
+                sessionStorage.removeItem(TOKEN_STORAGE_KEY);
             }
         } catch (e) { }
     }
@@ -113,6 +154,7 @@
         return {
             enabled: Boolean(cfg.enabled),
             clientId: cfg.clientId || '',
+            preferredEmail: cfg.preferredEmail || '',
             configured: Boolean(cfg.clientId),
             signedIn: isSignedIn(),
             userEmail: cfg.userEmail || '',
@@ -121,80 +163,206 @@
         };
     }
 
-    function ensureGisLoaded() {
+    function ensureGisLoaded(timeoutMs) {
         if (global.google && global.google.accounts && global.google.accounts.oauth2) {
             return Promise.resolve();
         }
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            return Promise.reject(new Error('Offline – Google Login nicht verfügbar.'));
+        }
+        if (global.__backbuchGisFailed) {
+            return Promise.reject(new Error('Google Login ist momentan nicht erreichbar (offline?).'));
+        }
+        var maxWait = Number(timeoutMs) || 6000;
         if (gisLoadPromise) return gisLoadPromise;
 
         gisLoadPromise = new Promise(function (resolve, reject) {
-            var s = document.createElement('script');
-            s.src = 'https://accounts.google.com/gsi/client';
-            s.async = true;
-            s.defer = true;
-            s.onload = function () {
-                if (global.google && global.google.accounts && global.google.accounts.oauth2) {
-                    resolve();
-                } else {
+            var settled = false;
+            var pollTimer = null;
+            var timeoutTimer = null;
+
+            function done(err) {
+                if (settled) return;
+                settled = true;
+                if (pollTimer) clearInterval(pollTimer);
+                if (timeoutTimer) clearTimeout(timeoutTimer);
+                if (err) {
                     gisLoadPromise = null;
-                    reject(new Error('Google Login-Bibliothek konnte nicht initialisiert werden.'));
+                    reject(err);
+                } else {
+                    resolve();
                 }
-            };
-            s.onerror = function () {
-                gisLoadPromise = null;
-                reject(new Error('Google Login ist momentan nicht erreichbar (offline?).'));
-            };
-            document.head.appendChild(s);
+            }
+
+            timeoutTimer = setTimeout(function () {
+                done(new Error('Google Login-Bibliothek reagiert momentan nicht (offline?).'));
+            }, maxWait);
+
+            pollTimer = setInterval(function () {
+                if (global.google && global.google.accounts && global.google.accounts.oauth2) {
+                    done(null);
+                } else if (global.__backbuchGisFailed) {
+                    done(new Error('Google Login ist momentan nicht erreichbar (offline?).'));
+                }
+            }, 80);
+
+            var existingScript = document.querySelector('script[src*="accounts.google.com/gsi/client"]');
+            if (!existingScript) {
+                var s = document.createElement('script');
+                s.src = 'https://accounts.google.com/gsi/client';
+                s.async = true;
+                s.defer = true;
+                s.onload = function () {
+                    if (global.google && global.google.accounts && global.google.accounts.oauth2) {
+                        done(null);
+                    }
+                };
+                s.onerror = function () {
+                    done(new Error('Google Login ist momentan nicht erreichbar (offline?).'));
+                };
+                document.head.appendChild(s);
+            }
         });
 
         return gisLoadPromise;
     }
 
-    async function requestAccessToken(interactive) {
+    async function requestAccessToken(modeOrInteractive) {
+        var mode = 'quick';
+        if (modeOrInteractive === true || modeOrInteractive === 'interactive') {
+            mode = 'interactive';
+        } else if (modeOrInteractive === 'silent') {
+            mode = 'silent';
+        } else {
+            mode = 'quick';
+        }
+
         var cfg = readConfig();
         if (!cfg.clientId) {
             throw new Error('Bitte zuerst die Google OAuth Client-ID in den Einstellungen eintragen.');
         }
 
         var existing = loadSessionToken();
-        if (existing && !interactive) {
+        if (existing && mode !== 'interactive') {
             return existing;
         }
 
-        await ensureGisLoaded();
+        await ensureGisLoaded(mode === 'silent' ? 4000 : 8000);
 
         return new Promise(function (resolve, reject) {
             var settled = false;
-            tokenClient = global.google.accounts.oauth2.initTokenClient({
+            var silentGuard = null;
+
+            function finish(err, tok) {
+                if (settled) return;
+                settled = true;
+                if (silentGuard) clearTimeout(silentGuard);
+                if (err) reject(err);
+                else resolve(tok);
+            }
+
+            if (mode === 'silent') {
+                silentGuard = setTimeout(function () {
+                    finish(new Error('silent_timeout'));
+                }, 5500);
+            }
+
+            var targetEmail = String(cfg.preferredEmail || cfg.userEmail || '').trim();
+            var initCfg = {
                 client_id: cfg.clientId,
                 scope: DRIVE_SCOPE,
                 callback: function (resp) {
-                    if (settled) return;
-                    settled = true;
                     if (resp && resp.access_token) {
+                        lastSilentFailureReason = '';
                         saveSessionToken(resp.access_token, resp.expires_in);
-                        resolve(resp.access_token);
+                        finish(null, resp.access_token);
                     } else {
-                        reject(new Error((resp && (resp.error_description || resp.error)) || 'Google-Anmeldung abgebrochen.'));
+                        var errCode = (resp && (resp.error || resp.error_description)) || 'Google-Anmeldung abgebrochen.';
+                        finish(new Error(errCode));
                     }
                 },
                 error_callback: function (err) {
-                    if (settled) return;
-                    settled = true;
-                    reject(new Error((err && err.message) || 'Google-Anmeldefenster wurde geschlossen.'));
+                    var msg = (err && (err.type || err.message)) || 'Google-Anmeldefenster wurde geschlossen.';
+                    finish(new Error(msg));
                 }
-            });
+            };
+            if (targetEmail) {
+                initCfg.hint = targetEmail;
+            }
 
-            tokenClient.requestAccessToken({
-                prompt: interactive ? 'select_account' : ''
-            });
+            tokenClient = global.google.accounts.oauth2.initTokenClient(initCfg);
+
+            var promptVal = 'select_account';
+            if (mode === 'silent') {
+                promptVal = 'none';
+            } else if (mode === 'quick') {
+                promptVal = targetEmail ? '' : 'select_account';
+            } else if (mode === 'interactive') {
+                promptVal = 'select_account';
+            }
+
+            var reqOpts = { prompt: promptVal };
+            if (targetEmail) {
+                reqOpts.hint = targetEmail;
+                reqOpts.login_hint = targetEmail;
+            }
+
+            try {
+                tokenClient.requestAccessToken(reqOpts);
+            } catch (reqErr) {
+                finish(reqErr);
+            }
         });
+    }
+
+    async function trySilentReconnect() {
+        if (!isEnabled()) return '';
+        var existing = loadSessionToken();
+        if (existing) return existing;
+        if (pendingSilentPromise) return pendingSilentPromise;
+
+        pendingSilentPromise = (async function () {
+            try {
+                var tok = await requestAccessToken('silent');
+                if (tok) {
+                    var cfg = readConfig();
+                    if (!cfg.userEmail) {
+                        await fetchUserEmail(tok);
+                    }
+                    return tok;
+                }
+                return '';
+            } catch (err) {
+                lastSilentFailureReason = (err && err.message) || 'silent_failed';
+                return '';
+            } finally {
+                pendingSilentPromise = null;
+            }
+        })();
+
+        return pendingSilentPromise;
+    }
+
+    async function reconnectQuick() {
+        var token = await requestAccessToken('quick');
+        var cfg = readConfig();
+        if (!cfg.userEmail) {
+            await fetchUserEmail(token);
+        }
+        writeConfig({ enabled: true });
+        await ensureFolders();
+        return getStatus();
     }
 
     async function getValidToken(allowInteractive) {
         var existing = loadSessionToken();
         if (existing) return existing;
-        return await requestAccessToken(Boolean(allowInteractive));
+        var silentTok = await trySilentReconnect();
+        if (silentTok) return silentTok;
+        if (allowInteractive) {
+            return await requestAccessToken('quick');
+        }
+        throw new Error('AUTH_EXPIRED');
     }
 
     async function fetchUserEmail(token) {
@@ -213,12 +381,42 @@
         return '';
     }
 
-    async function connectInteractive(clientIdInput) {
+    async function connectInteractive(clientIdInput, preferredEmailInput) {
+        var prev = readConfig();
+        var patch = {};
         if (clientIdInput && String(clientIdInput).trim()) {
-            writeConfig({ clientId: String(clientIdInput).trim() });
+            patch.clientId = String(clientIdInput).trim();
         }
-        var token = await requestAccessToken(true);
-        await fetchUserEmail(token);
+        if (typeof preferredEmailInput === 'string') {
+            var cleanEmail = preferredEmailInput.trim().toLowerCase();
+            patch.preferredEmail = cleanEmail;
+            if (cleanEmail && prev.userEmail && prev.userEmail.toLowerCase() !== cleanEmail) {
+                patch.userEmail = '';
+                patch.rootFolderId = '';
+                patch.imagesFolderId = '';
+                patch.backupsFolderId = '';
+                patch.stateFileId = '';
+                lastKnownModifiedTime = '';
+            }
+        }
+        if (Object.keys(patch).length > 0) {
+            writeConfig(patch);
+        }
+        var token = await requestAccessToken('interactive');
+        var actualEmail = await fetchUserEmail(token);
+        var cfg = readConfig();
+        if (cfg.preferredEmail && actualEmail && actualEmail.toLowerCase() !== cfg.preferredEmail.toLowerCase()) {
+            saveSessionToken('', 0);
+            writeConfig({ userEmail: '' });
+            if (global.google && global.google.accounts && global.google.accounts.oauth2) {
+                try { global.google.accounts.oauth2.revoke(token, function () { }); } catch (e) { }
+            }
+            throw new Error('Google hat „' + actualEmail + '“ statt „' + cfg.preferredEmail + '“ gewählt. Bitte melde dein Backbuch-Konto kurz unter accounts.google.com/AddSession im Browser an und verbinde erneut.');
+        }
+        if (prev.userEmail && actualEmail && prev.userEmail.toLowerCase() !== actualEmail.toLowerCase()) {
+            writeConfig({ rootFolderId: '', imagesFolderId: '', backupsFolderId: '', stateFileId: '' });
+            lastKnownModifiedTime = '';
+        }
         writeConfig({ enabled: true });
         await ensureFolders();
         return getStatus();
@@ -228,6 +426,7 @@
         var tok = loadSessionToken();
         saveSessionToken('', 0);
         lastKnownModifiedTime = '';
+        lastSilentFailureReason = '';
         writeConfig({
             enabled: false,
             userEmail: '',
@@ -241,7 +440,7 @@
         }
     }
 
-    async function driveApi(url, options) {
+    async function driveApi(url, options, _retried) {
         var token = await getValidToken(false);
         var opts = Object.assign({}, options || {});
         opts.headers = Object.assign({}, opts.headers || {}, {
@@ -250,6 +449,12 @@
         var res = await fetchImpl(url, opts);
         if (res.status === 401) {
             saveSessionToken('', 0);
+            if (!_retried) {
+                var refreshed = await trySilentReconnect();
+                if (refreshed) {
+                    return await driveApi(url, options, true);
+                }
+            }
             throw new Error('AUTH_EXPIRED');
         }
         return res;
@@ -438,23 +643,35 @@
         };
     }
 
-    async function syncNow(localState) {
+    async function syncNow(localState, pushLocalChanges) {
         var remoteMod = await checkRemoteModifiedTime();
         if (!remoteMod) {
             return await saveState(localState);
         }
-        if (lastKnownModifiedTime && remoteMod === lastKnownModifiedTime) {
+        if (!pushLocalChanges && lastKnownModifiedTime && remoteMod === lastKnownModifiedTime) {
             lastSyncedAt = new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
             return { ok: true, upToDate: true, state: localState };
         }
         var loaded = await loadState();
         if (loaded && loaded.initialized && loaded.state && global.BackbuchSync) {
             var merged = global.BackbuchSync.mergeStates(localState, loaded.state);
+            if (pushLocalChanges) {
+                var saved = await saveState(merged.mergedState);
+                return {
+                    ok: true,
+                    mergedFromRemote: merged.hadChangesFromRemote,
+                    pushedLocal: true,
+                    state: saved.state || merged.mergedState
+                };
+            }
             return {
                 ok: true,
                 mergedFromRemote: merged.hadChangesFromRemote,
                 state: merged.mergedState
             };
+        }
+        if (pushLocalChanges) {
+            return await saveState(localState);
         }
         return { ok: true, state: localState };
     }
@@ -750,6 +967,8 @@
         isSignedIn: isSignedIn,
         getStatus: getStatus,
         connectInteractive: connectInteractive,
+        reconnectQuick: reconnectQuick,
+        trySilentReconnect: trySilentReconnect,
         requestAccessToken: requestAccessToken,
         disconnect: disconnect,
         ensureFolders: ensureFolders,
