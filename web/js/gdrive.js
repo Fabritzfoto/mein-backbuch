@@ -33,6 +33,7 @@
         var base = {
             enabled: false,
             clientId: defaultCid,
+            preferredEmail: '',
             userEmail: '',
             rootFolderId: '',
             imagesFolderId: '',
@@ -153,6 +154,7 @@
         return {
             enabled: Boolean(cfg.enabled),
             clientId: cfg.clientId || '',
+            preferredEmail: cfg.preferredEmail || '',
             configured: Boolean(cfg.clientId),
             signedIn: isSignedIn(),
             userEmail: cfg.userEmail || '',
@@ -265,6 +267,7 @@
                 }, 5500);
             }
 
+            var targetEmail = String(cfg.preferredEmail || cfg.userEmail || '').trim();
             var initCfg = {
                 client_id: cfg.clientId,
                 scope: DRIVE_SCOPE,
@@ -283,8 +286,8 @@
                     finish(new Error(msg));
                 }
             };
-            if (cfg.userEmail) {
-                initCfg.hint = cfg.userEmail;
+            if (targetEmail) {
+                initCfg.hint = targetEmail;
             }
 
             tokenClient = global.google.accounts.oauth2.initTokenClient(initCfg);
@@ -293,13 +296,15 @@
             if (mode === 'silent') {
                 promptVal = 'none';
             } else if (mode === 'quick') {
-                promptVal = cfg.userEmail ? '' : 'select_account';
+                promptVal = targetEmail ? '' : 'select_account';
+            } else if (mode === 'interactive') {
+                promptVal = 'select_account';
             }
 
             var reqOpts = { prompt: promptVal };
-            if (cfg.userEmail && promptVal !== 'select_account') {
-                reqOpts.hint = cfg.userEmail;
-                reqOpts.login_hint = cfg.userEmail;
+            if (targetEmail) {
+                reqOpts.hint = targetEmail;
+                reqOpts.login_hint = targetEmail;
             }
 
             try {
@@ -376,12 +381,42 @@
         return '';
     }
 
-    async function connectInteractive(clientIdInput) {
+    async function connectInteractive(clientIdInput, preferredEmailInput) {
+        var prev = readConfig();
+        var patch = {};
         if (clientIdInput && String(clientIdInput).trim()) {
-            writeConfig({ clientId: String(clientIdInput).trim() });
+            patch.clientId = String(clientIdInput).trim();
+        }
+        if (typeof preferredEmailInput === 'string') {
+            var cleanEmail = preferredEmailInput.trim().toLowerCase();
+            patch.preferredEmail = cleanEmail;
+            if (cleanEmail && prev.userEmail && prev.userEmail.toLowerCase() !== cleanEmail) {
+                patch.userEmail = '';
+                patch.rootFolderId = '';
+                patch.imagesFolderId = '';
+                patch.backupsFolderId = '';
+                patch.stateFileId = '';
+                lastKnownModifiedTime = '';
+            }
+        }
+        if (Object.keys(patch).length > 0) {
+            writeConfig(patch);
         }
         var token = await requestAccessToken('interactive');
-        await fetchUserEmail(token);
+        var actualEmail = await fetchUserEmail(token);
+        var cfg = readConfig();
+        if (cfg.preferredEmail && actualEmail && actualEmail.toLowerCase() !== cfg.preferredEmail.toLowerCase()) {
+            saveSessionToken('', 0);
+            writeConfig({ userEmail: '' });
+            if (global.google && global.google.accounts && global.google.accounts.oauth2) {
+                try { global.google.accounts.oauth2.revoke(token, function () { }); } catch (e) { }
+            }
+            throw new Error('Google hat „' + actualEmail + '“ statt „' + cfg.preferredEmail + '“ gewählt. Bitte melde dein Backbuch-Konto kurz unter accounts.google.com/AddSession im Browser an und verbinde erneut.');
+        }
+        if (prev.userEmail && actualEmail && prev.userEmail.toLowerCase() !== actualEmail.toLowerCase()) {
+            writeConfig({ rootFolderId: '', imagesFolderId: '', backupsFolderId: '', stateFileId: '' });
+            lastKnownModifiedTime = '';
+        }
         writeConfig({ enabled: true });
         await ensureFolders();
         return getStatus();

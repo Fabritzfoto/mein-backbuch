@@ -1475,6 +1475,8 @@
             gdriveForm.addEventListener('submit', async function (e) {
                 e.preventDefault();
                 var cid = main.querySelector('#set-gdrive-client-id').value.trim();
+                var emailHintEl = main.querySelector('#set-gdrive-email-hint');
+                var emailHint = emailHintEl ? emailHintEl.value.trim() : '';
                 if (!cid) {
                     toast('Bitte zuerst deine Google OAuth Client-ID eintragen.');
                     return;
@@ -1482,7 +1484,7 @@
                 var btn = main.querySelector('#btn-gdrive-connect');
                 if (btn) btn.disabled = true;
                 try {
-                    await global.BackbuchGDrive.connectInteractive(cid);
+                    await global.BackbuchGDrive.connectInteractive(cid, emailHint);
                     toast('☁️ Mit Google Drive verbunden! Lade Rezepte …');
                     state = await global.BackbuchApi.loadState();
                     applyTheme();
