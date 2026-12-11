@@ -159,13 +159,27 @@
             return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
         });
 
-        // 2. Merge collections by ID + tombstones
+        // 2. Merge collections by ID + timestamp-aware tombstones
         var colMap = {};
+        function shouldKeepCollection(c) {
+            if (!c || !c.id) return false;
+            var delTs = deletedCollections[c.id] || '';
+            if (!delTs) return true;
+            var cUpd = String(c.updatedAt || '');
+            return Boolean(cUpd && cUpd > delTs);
+        }
         (remote.collections || []).forEach(function (c) {
-            if (c && c.id && !deletedCollections[c.id]) colMap[c.id] = c;
+            if (shouldKeepCollection(c)) colMap[c.id] = clone(c);
         });
         (local.collections || []).forEach(function (c) {
-            if (c && c.id && !deletedCollections[c.id]) colMap[c.id] = c;
+            if (!shouldKeepCollection(c)) return;
+            var existing = colMap[c.id];
+            if (!existing || String(c.updatedAt || '') >= String(existing.updatedAt || '')) {
+                colMap[c.id] = clone(c);
+            }
+        });
+        Object.keys(colMap).forEach(function (cid) {
+            if (deletedCollections[cid]) delete deletedCollections[cid];
         });
         var mergedCollections = Object.keys(colMap).map(function (k) { return colMap[k]; });
         if (mergedCollections.length !== (local.collections || []).length) {
@@ -224,16 +238,94 @@
             }
         };
 
+        deduplicateCollectionsByName(merged);
+
         return {
             mergedState: merged,
             hadChangesFromRemote: hadChangesFromRemote
         };
     }
 
+    function deduplicateCollectionsByName(state) {
+        if (!state || !Array.isArray(state.collections)) return state;
+        var byName = {};
+        var idRemap = {};
+        var uniqueCols = [];
+
+        state.collections.forEach(function (c) {
+            if (!c || !c.id) return;
+            var key = String(c.name || '').trim().toLowerCase();
+            if (!key) {
+                uniqueCols.push(c);
+                return;
+            }
+            if (!byName[key]) {
+                byName[key] = c;
+                uniqueCols.push(c);
+            } else {
+                // Prefer named/non-timestamp ID (e.g. col-claudis-backbuechlein) or existing entry
+                var existing = byName[key];
+                var existingIsGeneric = /^col-\d+$/.test(existing.id);
+                var currentIsGeneric = /^col-\d+$/.test(c.id);
+                if (existingIsGeneric && !currentIsGeneric) {
+                    idRemap[existing.id] = c.id;
+                    var idx = uniqueCols.indexOf(existing);
+                    if (idx !== -1) uniqueCols[idx] = c;
+                    byName[key] = c;
+                } else {
+                    idRemap[c.id] = existing.id;
+                }
+            }
+        });
+
+        state.collections = uniqueCols;
+        var remapKeys = Object.keys(idRemap);
+        if (remapKeys.length > 0 && Array.isArray(state.recipes)) {
+            state.recipes.forEach(function (r) {
+                if (!r || !Array.isArray(r.collections)) return;
+                var next = [];
+                r.collections.forEach(function (cid) {
+                    var mapped = idRemap[cid] || cid;
+                    if (mapped && next.indexOf(mapped) === -1) next.push(mapped);
+                });
+                r.collections = next;
+            });
+        }
+        return state;
+    }
+
+    function sanitizeForExplicitImport(state, stampNow) {
+        if (!state || typeof state !== 'object') return state;
+        var meta = ensureSyncMeta(state);
+        var now = new Date().toISOString();
+
+        (state.collections || []).forEach(function (c) {
+            if (!c || !c.id) return;
+            if (meta.deletedCollections[c.id]) delete meta.deletedCollections[c.id];
+            if (stampNow || !c.updatedAt) c.updatedAt = now;
+        });
+
+        (state.recipes || []).forEach(function (r) {
+            if (!r || !r.id) return;
+            if (meta.deletedRecipes[r.id]) delete meta.deletedRecipes[r.id];
+            if (stampNow) r.updatedAt = now;
+        });
+
+        (state.shoppingList || []).forEach(function (it) {
+            if (!it || !it.id) return;
+            if (meta.deletedShopping[it.id]) delete meta.deletedShopping[it.id];
+        });
+
+        deduplicateCollectionsByName(state);
+        return state;
+    }
+
     global.BackbuchSync = {
         ensureSyncMeta: ensureSyncMeta,
         recordDeletion: recordDeletion,
         mergeBakeLogs: mergeBakeLogs,
-        mergeStates: mergeStates
+        mergeStates: mergeStates,
+        deduplicateCollectionsByName: deduplicateCollectionsByName,
+        sanitizeForExplicitImport: sanitizeForExplicitImport
     };
 })(window);

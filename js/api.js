@@ -222,7 +222,8 @@
         }, typeof delayMs === 'number' ? delayMs : 450);
     }
 
-    async function saveStateNow(state) {
+    async function saveStateNow(state, opts) {
+        opts = opts || {};
         if (saveTimer) {
             clearTimeout(saveTimer);
             saveTimer = null;
@@ -242,7 +243,7 @@
             }
             notifyStatus('saving', '☁️ Speichere in Drive …');
             try {
-                var gdRes = await global.BackbuchGDrive.saveState(state);
+                var gdRes = await global.BackbuchGDrive.saveState(state, opts);
                 if (gdRes && gdRes.mergedFromRemote && gdRes.state && typeof remoteMergeCallback === 'function') {
                     remoteMergeCallback(normalizeState(gdRes.state));
                 }
@@ -401,11 +402,21 @@
 
     async function createBackup(stateForDrive) {
         if (isDriveActive()) {
+            if (!stateForDrive || !Array.isArray(stateForDrive.recipes)) {
+                return { ok: false, error: 'Kein Stand zum Sichern übergeben' };
+            }
             return await global.BackbuchGDrive.createBackup(stateForDrive);
         }
         if (!serverAvailable) return { ok: false, error: 'Nur mit Backbuch.exe oder Google Drive verfügbar' };
         var res = await fetch('/api/backups/create', { method: 'POST' });
         return await res.json();
+    }
+
+    async function uploadLocalImagesIfDrive(stateObj, onProgress) {
+        if (!isDriveActive() || !serverAvailable || !global.BackbuchGDrive || !global.BackbuchGDrive.uploadLocalImagesInState) {
+            return { state: stateObj, migratedImages: 0 };
+        }
+        return await global.BackbuchGDrive.uploadLocalImagesInState(stateObj, onProgress);
     }
 
     async function restoreBackup(nameOrId) {
@@ -704,6 +715,7 @@
         scheduleSave: scheduleSave,
         saveStateNow: saveStateNow,
         syncDriveNow: syncDriveNow,
+        uploadLocalImagesIfDrive: uploadLocalImagesIfDrive,
         compressImageFile: compressImageFile,
         uploadImage: uploadImage,
         deleteImage: deleteImage,

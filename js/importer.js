@@ -258,8 +258,12 @@
             reviewHints.push('Einige Stellen wurden mit „[bitte prüfen]“ markiert – bitte kurz kontrollieren.');
         }
 
+        var preservedId = (r.id && typeof r.id === 'string' && /^(cb-|rec-)[a-zA-Z0-9_-]{4,}$/.test(r.id.trim()))
+            ? r.id.trim()
+            : '';
+
         var recipe = {
-            id: 'rec-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7),
+            id: preservedId || ('rec-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7)),
             title: String(r.title || r.name || defaults.title || 'Importiertes Rezept').trim(),
             subtitle: String(r.subtitle || r.description || '').trim(),
             category: mapCategory(r.category || defaults.category),
@@ -364,7 +368,28 @@
             });
         });
 
-        return { ok: true, recipes: normalized, warnings: allWarnings };
+        var extractedCollections = [];
+        if (data && !Array.isArray(data) && Array.isArray(data.collections)) {
+            data.collections.forEach(function (c) {
+                if (c && c.id && c.name) {
+                    extractedCollections.push({
+                        id: String(c.id).trim(),
+                        name: String(c.name).trim(),
+                        description: String(c.description || '').trim(),
+                        color: String(c.color || '#C85A32').trim(),
+                        updatedAt: String(c.updatedAt || new Date().toISOString())
+                    });
+                }
+            });
+        }
+
+        return {
+            ok: true,
+            recipes: normalized,
+            collections: extractedCollections,
+            isFullBackup: Boolean(data && !Array.isArray(data) && Array.isArray(data.recipes) && (data.initialized || extractedCollections.length > 0)),
+            warnings: allWarnings
+        };
     }
 
     function parseIsoDurationMinutes(iso) {

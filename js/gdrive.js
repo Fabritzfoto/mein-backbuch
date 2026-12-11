@@ -595,17 +595,18 @@
         return (data && data.modifiedTime) || '';
     }
 
-    async function saveState(localState) {
+    async function saveState(localState, opts) {
+        opts = opts || {};
         var folders = await ensureFolders();
         var cfg = readConfig();
         var stateToWrite = localState;
         var mergedFromRemote = false;
 
-        // Optimistic concurrency check against remote modifiedTime
+        // Optimistic concurrency check against remote modifiedTime (skipped on explicit overwrite / restore / import)
         var remoteMod = await checkRemoteModifiedTime();
         cfg = readConfig();
 
-        if (remoteMod && cfg.stateFileId && lastKnownModifiedTime && remoteMod !== lastKnownModifiedTime) {
+        if (!opts.forceOverwrite && remoteMod && cfg.stateFileId && lastKnownModifiedTime && remoteMod !== lastKnownModifiedTime) {
             // Another device saved in the meantime -> smart merge before writing!
             var dlRes = await driveApi('https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(cfg.stateFileId) + '?alt=media', {
                 method: 'GET'
@@ -718,6 +719,9 @@
     }
 
     async function createBackup(state) {
+        if (!state || !Array.isArray(state.recipes)) {
+            return { ok: false, error: 'Kein gültiger Backbuch-Stand zum Sichern.' };
+        }
         var folders = await ensureFolders();
         var stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
         var name = 'backup_' + stamp + '.json';
@@ -737,7 +741,10 @@
         if (!parsed || !Array.isArray(parsed.recipes)) {
             return { ok: false, error: 'Ungültige Backup-Datei.' };
         }
-        await saveState(parsed);
+        if (global.BackbuchSync) {
+            global.BackbuchSync.sanitizeForExplicitImport(parsed, false);
+        }
+        await saveState(parsed, { forceOverwrite: true });
         return { ok: true, state: parsed };
     }
 
@@ -897,9 +904,9 @@
         }
     }
 
-    async function migrateLocalStateToDrive(localState, onProgress) {
+    async function uploadLocalImagesInState(targetState, onProgress) {
         var progress = typeof onProgress === 'function' ? onProgress : function () { };
-        var cloned = JSON.parse(JSON.stringify(localState));
+        var cloned = JSON.parse(JSON.stringify(targetState));
 
         // Collect all local /images/... paths referenced in recipes
         var localImgTasks = [];
@@ -940,18 +947,66 @@
             }
         }
 
-        progress('Speichere Rezept-Datenbank in Google Drive …');
-        // Check if Drive already has recipes -> merge instead of overwriting!
-        var existing = await loadState();
-        var finalState = cloned;
-        if (existing && existing.initialized && existing.state && global.BackbuchSync) {
-            finalState = global.BackbuchSync.mergeStates(cloned, existing.state).mergedState;
+        return {
+            state: cloned,
+            migratedImages: Object.keys(uploadedMap).length
+        };
+    }
+
+    async function migrateLocalStateToDrive(localState, onProgress, opts) {
+        opts = opts || {};
+        var progress = typeof onProgress === 'function' ? onProgress : function () { };
+        var imgResult = await uploadLocalImagesInState(localState, progress);
+        var cloned = imgResult.state;
+
+        // Clear any stale tombstones & stamp freshly so explicitly migrated items always survive!
+        if (global.BackbuchSync) {
+            global.BackbuchSync.sanitizeForExplicitImport(cloned, true);
         }
-        var saveRes = await saveState(finalState);
+
+        progress('Speichere Rezept-Datenbank in Google Drive …');
+        var existing = await loadState();
+        var existingHasRecipes = Boolean(
+            existing && existing.initialized && existing.state &&
+            Array.isArray(existing.state.recipes) && existing.state.recipes.length > 0
+        );
+
+        var finalState = cloned;
+        if (!opts.replaceCloud && existingHasRecipes && global.BackbuchSync) {
+            // Strip tombstones on remote for items we are intentionally pushing from PC
+            var remoteClean = JSON.parse(JSON.stringify(existing.state));
+            var rMeta = global.BackbuchSync.ensureSyncMeta(remoteClean);
+            (cloned.collections || []).forEach(function (c) {
+                if (c && c.id && rMeta.deletedCollections[c.id]) delete rMeta.deletedCollections[c.id];
+            });
+            var localByKey = {};
+            (cloned.recipes || []).forEach(function (r) {
+                if (r && r.id && rMeta.deletedRecipes[r.id]) delete rMeta.deletedRecipes[r.id];
+                if (r && r.title) {
+                    var k = String(r.title).trim().toLowerCase() + '|' + String(r.source || '').trim().toLowerCase();
+                    localByKey[k] = r;
+                }
+            });
+            // Fold duplicate remote copies (same title + source, different random ID) into canonical local recipe
+            remoteClean.recipes = (remoteClean.recipes || []).filter(function (rr) {
+                if (!rr || !rr.title) return true;
+                var rk = String(rr.title).trim().toLowerCase() + '|' + String(rr.source || '').trim().toLowerCase();
+                var matchLocal = localByKey[rk];
+                if (matchLocal && matchLocal.id !== rr.id) {
+                    matchLocal.bakeLog = global.BackbuchSync.mergeBakeLogs(matchLocal.bakeLog, rr.bakeLog);
+                    return false;
+                }
+                return true;
+            });
+            finalState = global.BackbuchSync.mergeStates(cloned, remoteClean).mergedState;
+            global.BackbuchSync.sanitizeForExplicitImport(finalState, false);
+        }
+
+        var saveRes = await saveState(finalState, { forceOverwrite: true });
         writeConfig({ enabled: true });
         return {
             ok: true,
-            migratedImages: Object.keys(uploadedMap).length,
+            migratedImages: imgResult.migratedImages,
             state: saveRes.state || finalState
         };
     }
@@ -982,6 +1037,7 @@
         deleteImage: deleteImage,
         resolveDriveImageUrl: resolveDriveImageUrl,
         hydrateDriveImages: hydrateDriveImages,
+        uploadLocalImagesInState: uploadLocalImagesInState,
         migrateLocalStateToDrive: migrateLocalStateToDrive
     };
 })(window);

@@ -1259,12 +1259,22 @@
                 var desc = main.querySelector('#col-desc').value.trim();
                 var color = main.querySelector('#col-color').value;
                 if (!name) return;
-                state.collections.push({
+                var dup = (state.collections || []).find(function (c) {
+                    return String(c.name || '').trim().toLowerCase() === name.toLowerCase();
+                });
+                if (dup) {
+                    toast('Die Sammlung „' + dup.name + '“ existiert bereits.');
+                    return;
+                }
+                var newCol = {
                     id: 'col-' + Date.now(),
                     name: name,
                     description: desc,
-                    color: color
-                });
+                    color: color,
+                    updatedAt: new Date().toISOString()
+                };
+                state.collections.push(newCol);
+                if (global.BackbuchSync) global.BackbuchSync.sanitizeForExplicitImport(state, false);
                 persist(true);
                 toast('Sammlung „' + name + '“ erstellt!');
                 renderCurrentView();
@@ -1779,18 +1789,47 @@
                         if (!parsed || !Array.isArray(parsed.recipes)) {
                             throw new Error('Ungültige Backbuch-Datei');
                         }
-                        if (!window.confirm('Datei enthält ' + parsed.recipes.length + ' Rezepte. Möchtest du deinen aktuellen Stand damit ersetzen?')) return;
-                        if (global.BackbuchApi.isServerAvailable()) {
-                            await global.BackbuchApi.createBackup();
+                        var colCount = Array.isArray(parsed.collections) ? parsed.collections.length : 0;
+                        if (!window.confirm('Datei enthält ' + parsed.recipes.length + ' Rezepte und ' + colCount + ' Sammlungen. Möchtest du deinen aktuellen Stand damit ersetzen?')) {
+                            importInp.value = '';
+                            return;
                         }
-                        state = parsed;
-                        await global.BackbuchApi.saveStateNow(state);
+                        if (global.BackbuchApi.isServerAvailable() || global.BackbuchApi.isDriveActive()) {
+                            await global.BackbuchApi.createBackup(state);
+                        }
+                        var imported = global.BackbuchApi.normalizeState(parsed);
+                        if (global.BackbuchSync) {
+                            global.BackbuchSync.sanitizeForExplicitImport(imported, true);
+                        }
+
+                        var uploadedPhotos = 0;
+                        if (global.BackbuchApi.isDriveActive() && global.BackbuchApi.isServerAvailable()) {
+                            var hasLocalImgs = (imported.recipes || []).some(function (r) {
+                                return (r.image && r.image.indexOf('/images/') === 0) || (r.originalScan && r.originalScan.indexOf('/images/') === 0);
+                            });
+                            if (hasLocalImgs) {
+                                toast('📤 Lade verknüpfte lokale Fotos nach Google Drive hoch …');
+                                var upRes = await global.BackbuchApi.uploadLocalImagesIfDrive(imported, function (msg) {
+                                    var statusEl = document.getElementById('save-status');
+                                    if (statusEl) statusEl.textContent = '📤 ' + msg;
+                                });
+                                imported = global.BackbuchApi.normalizeState(upRes.state);
+                                uploadedPhotos = upRes.migratedImages || 0;
+                            }
+                        }
+
+                        state = imported;
+                        await global.BackbuchApi.saveStateNow(state, { forceOverwrite: true });
                         applyTheme();
                         updateSidebarBadges();
-                        toast('✓ ' + state.recipes.length + ' Rezepte importiert!');
-                        navigate('recipes');
+                        var msgDone = '✓ ' + state.recipes.length + ' Rezepte & ' + state.collections.length + ' Sammlungen importiert!';
+                        if (uploadedPhotos > 0) msgDone += ' (' + uploadedPhotos + ' Fotos nach Drive geladen)';
+                        toast(msgDone);
+                        navigate('recipes', { resetScroll: true });
                     } catch (e) {
                         toast('Import fehlgeschlagen: ' + e.message);
+                    } finally {
+                        importInp.value = '';
                     }
                 };
                 reader.readAsText(file, 'utf-8');
@@ -2031,10 +2070,11 @@
         }
     }
 
-    function openBatchImportPreview(recipes, warnings, sharedScanUrl) {
+    function openBatchImportPreview(recipes, warnings, sharedScanUrl, extraCollections) {
         if (!recipes || recipes.length === 0) return;
+        extraCollections = Array.isArray(extraCollections) ? extraCollections : [];
 
-        if (recipes.length === 1) {
+        if (recipes.length === 1 && extraCollections.length === 0) {
             var single = recipes[0];
             if (sharedScanUrl && !single.originalScan) single.originalScan = sharedScanUrl;
             closeModal();
@@ -2043,10 +2083,27 @@
             return;
         }
 
+        var existingCols = state.collections || [];
+        var colOptions = '<option value="">— Sammlungen aus Datei übernehmen / keine zusätzlich —</option>'
+            + existingCols.map(function (c) {
+                return '<option value="' + esc(c.id) + '">🗂️ ' + esc(c.name) + '</option>';
+            }).join('');
+
+        var colNotice = extraCollections.length > 0
+            ? '<div class="alert-box alert-sage" style="margin-bottom:12px;"><span>🗂️</span><span>Enthaltene Sammlungen werden automatisch übernommen bzw. zugeordnet: <strong>'
+                + extraCollections.map(function (c) { return esc(c.name); }).join(', ')
+                + '</strong></span></div>'
+            : '';
+
         openModal('✨ ' + recipes.length + ' Rezepte erkannt – Mehrfach-Import', ''
-            + '<p class="page-subtitle" style="margin-bottom:12px;">Wähle aus, welche der erkannten Rezepte direkt in dein Backbuch übernommen werden sollen:</p>'
+            + '<p class="page-subtitle" style="margin-bottom:12px;">Wähle aus, welche der erkannten Rezepte in dein Backbuch übernommen werden sollen (bereits vorhandene Rezepte werden aktualisiert statt verdoppelt):</p>'
+            + colNotice
             + (warnings && warnings.length ? '<div class="alert-box alert-honey" style="margin-bottom:12px;"><span>⚠️</span><span>' + esc(warnings.join(' ')) + '</span></div>' : '')
-            + '<div style="margin-bottom:14px;">'
+            + '<div class="form-group" style="margin-bottom:12px;">'
+            +   '<label for="batch-target-collection">Zusätzlich zu einer Sammlung hinzufügen (optional)</label>'
+            +   '<select id="batch-target-collection" class="select">' + colOptions + '</select>'
+            + '</div>'
+            + '<div style="margin-bottom:14px;max-height:46vh;overflow:auto;">'
             + recipes.map(function (r, idx) {
                 var ingCount = (r.ingredientGroups || []).reduce(function (s, g) { return s + (g.items || []).length; }, 0);
                 var stepCount = (r.steps || []).length;
@@ -2066,11 +2123,14 @@
             + '</div>', { wide: true });
 
         document.getElementById('btn-batch-cancel').addEventListener('click', closeModal);
-        document.getElementById('btn-batch-commit').addEventListener('click', function () {
+        document.getElementById('btn-batch-commit').addEventListener('click', async function () {
+            var commitBtn = document.getElementById('btn-batch-commit');
+            var targetColSel = document.getElementById('batch-target-collection');
+            var chosenTargetCol = targetColSel ? targetColSel.value : '';
             var chosen = [];
             document.querySelectorAll('[data-batch-idx]').forEach(function (chk) {
                 if (chk.checked) {
-                    var r = recipes[Number(chk.getAttribute('data-batch-idx'))];
+                    var r = JSON.parse(JSON.stringify(recipes[Number(chk.getAttribute('data-batch-idx'))]));
                     if (sharedScanUrl && !r.originalScan) r.originalScan = sharedScanUrl;
                     chosen.push(r);
                 }
@@ -2079,13 +2139,103 @@
                 toast('Bitte mindestens ein Rezept auswählen.');
                 return;
             }
-            for (var i = chosen.length - 1; i >= 0; i--) {
-                state.recipes.unshift(chosen[i]);
+
+            if (commitBtn) {
+                commitBtn.disabled = true;
+                commitBtn.textContent = '⏳ Importiere …';
             }
-            persist(true);
+
+            // 1. Merge/create any collections from the imported JSON (matching by ID or case-insensitive name!)
+            var colIdRemap = {};
+            var nowIso = new Date().toISOString();
+            extraCollections.forEach(function (ec) {
+                if (!ec || !ec.id || !ec.name) return;
+                var byId = (state.collections || []).find(function (c) { return c.id === ec.id; });
+                if (byId) {
+                    byId.updatedAt = nowIso;
+                    colIdRemap[ec.id] = byId.id;
+                    return;
+                }
+                var byName = (state.collections || []).find(function (c) {
+                    return String(c.name || '').trim().toLowerCase() === String(ec.name || '').trim().toLowerCase();
+                });
+                if (byName) {
+                    byName.updatedAt = nowIso;
+                    colIdRemap[ec.id] = byName.id;
+                    return;
+                }
+                var createdCol = {
+                    id: ec.id,
+                    name: ec.name,
+                    description: ec.description || '',
+                    color: ec.color || '#C85A32',
+                    updatedAt: nowIso
+                };
+                state.collections.push(createdCol);
+                colIdRemap[ec.id] = createdCol.id;
+            });
+
+            // 2. Apply collection remaps + optional chosen target collection, and deduplicate against existing recipes!
+            var addedCount = 0;
+            var updatedCount = 0;
+            for (var i = chosen.length - 1; i >= 0; i--) {
+                var rec = chosen[i];
+                var cols = [];
+                (Array.isArray(rec.collections) ? rec.collections : []).forEach(function (cid) {
+                    var mapped = colIdRemap[cid] || cid;
+                    var existsCol = (state.collections || []).some(function (c) { return c.id === mapped; });
+                    if (existsCol && cols.indexOf(mapped) === -1) cols.push(mapped);
+                });
+                if (chosenTargetCol && cols.indexOf(chosenTargetCol) === -1) {
+                    cols.push(chosenTargetCol);
+                }
+                rec.collections = cols;
+                rec.updatedAt = nowIso;
+
+                // Deduplicate by ID or exact title + source
+                var existingIdx = state.recipes.findIndex(function (er) {
+                    if (er.id === rec.id) return true;
+                    var sameTitle = String(er.title || '').trim().toLowerCase() === String(rec.title || '').trim().toLowerCase();
+                    var sameSource = String(er.source || '').trim().toLowerCase() === String(rec.source || '').trim().toLowerCase();
+                    return sameTitle && sameSource;
+                });
+                if (existingIdx !== -1) {
+                    var prev = state.recipes[existingIdx];
+                    rec.id = prev.id;
+                    if ((!rec.bakeLog || rec.bakeLog.length === 0) && prev.bakeLog && prev.bakeLog.length > 0) {
+                        rec.bakeLog = prev.bakeLog;
+                    }
+                    state.recipes[existingIdx] = rec;
+                    updatedCount++;
+                } else {
+                    state.recipes.unshift(rec);
+                    addedCount++;
+                }
+            }
+
+            if (global.BackbuchSync) {
+                global.BackbuchSync.sanitizeForExplicitImport(state, false);
+            }
+
+            // 3. If Drive is active and local /images/... paths were imported on PC, upload them to Drive too
+            if (global.BackbuchApi.isDriveActive() && global.BackbuchApi.isServerAvailable()) {
+                var needsImgUpload = chosen.some(function (r) {
+                    return (r.image && r.image.indexOf('/images/') === 0) || (r.originalScan && r.originalScan.indexOf('/images/') === 0);
+                });
+                if (needsImgUpload) {
+                    var upBatch = await global.BackbuchApi.uploadLocalImagesIfDrive(state, function (msg) {
+                        if (commitBtn) commitBtn.textContent = '📤 ' + msg;
+                    });
+                    state = global.BackbuchApi.normalizeState(upBatch.state);
+                }
+            }
+
+            await global.BackbuchApi.saveStateNow(state, { forceOverwrite: true });
+            updateSidebarBadges();
             closeModal();
-            toast('🎉 ' + chosen.length + ' Rezepte erfolgreich importiert!');
-            navigate('recipes');
+            var summary = addedCount + ' neu' + (updatedCount > 0 ? (', ' + updatedCount + ' aktualisiert') : '');
+            toast('🎉 Import fertig (' + summary + ')!');
+            navigate('recipes', { resetScroll: true });
         });
     }
 
@@ -2289,7 +2439,7 @@
                         toast(res.error);
                         return;
                     }
-                    openBatchImportPreview(res.recipes, res.warnings, '');
+                    openBatchImportPreview(res.recipes, res.warnings, '', res.collections);
                 });
             }
 
@@ -2456,7 +2606,7 @@
                                 return;
                             }
                             var scanUrl = await uploadOriginalScanIfWanted();
-                            openBatchImportPreview(parsed.recipes, parsed.warnings, scanUrl);
+                            openBatchImportPreview(parsed.recipes, parsed.warnings, scanUrl, parsed.collections);
                         } catch (err) {
                             hubState.busy = false;
                             toast('Fehler bei Gemini-Anfrage: ' + err.message);
@@ -2473,7 +2623,7 @@
                         return;
                     }
                     var scanUrl = await uploadOriginalScanIfWanted();
-                    openBatchImportPreview(parsed.recipes, parsed.warnings, scanUrl);
+                    openBatchImportPreview(parsed.recipes, parsed.warnings, scanUrl, parsed.collections);
                 });
             }
 
