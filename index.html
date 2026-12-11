@@ -127,18 +127,15 @@
             <span class="mb-ico">📖</span>
             <span>Rezepte</span>
         </button>
-        <button type="button" class="mb-tab" data-mb-view="chronik">
-            <span class="mb-ico">📅</span>
-            <span>Chronik</span>
-        </button>
         <button type="button" class="mb-tab" data-mb-view="shopping">
             <span class="mb-ico">🛒</span>
             <span>Einkauf</span>
             <span class="mb-badge hidden" id="mobile-badge-shopping">0</span>
         </button>
-        <button type="button" class="mb-tab" id="mb-tab-import">
-            <span class="mb-ico">✨</span>
-            <span>Import</span>
+        <button type="button" class="mb-tab" id="mb-tab-timer">
+            <span class="mb-ico">⏱️</span>
+            <span>Back-Timer</span>
+            <span class="mb-badge hidden" id="mobile-badge-timers">0</span>
         </button>
         <button type="button" class="mb-tab" id="mb-tab-more">
             <span class="mb-ico">☰</span>
@@ -151,14 +148,18 @@
         <div class="bottom-sheet">
             <div class="sheet-handle"></div>
             <div class="sheet-grid">
+                <button type="button" class="sheet-item" id="sheet-action-import">✨<span>Import</span></button>
+                <button type="button" class="sheet-item" data-sheet-view="chronik">📅<span>Chronik</span></button>
                 <button type="button" class="sheet-item" data-sheet-view="collections">🗂️<span>Sammlungen</span></button>
                 <button type="button" class="sheet-item" data-sheet-view="pantry">🧺<span>Was backen?</span></button>
                 <button type="button" class="sheet-item" data-sheet-view="helpers">⚖️<span>Küchen-Helfer</span></button>
-                <button type="button" class="sheet-item" id="sheet-action-timer">⏱️<span>Back-Timer</span></button>
-                <button type="button" class="sheet-item sheet-item-wide" data-sheet-view="settings">⚙️<span>Einstellungen &amp; Cloud</span></button>
+                <button type="button" class="sheet-item" data-sheet-view="settings">⚙️<span>Einstellungen</span></button>
             </div>
         </div>
     </div>
+
+    <!-- Floating Scroll-to-Top Button -->
+    <button type="button" id="scroll-top-btn" class="scroll-top-btn" aria-label="Nach oben scrollen" title="Nach oben">↑</button>
 
     <!-- Floating Multi-Timer Dock -->
     <div id="timer-dock" class="timer-dock hidden" aria-live="polite"></div>

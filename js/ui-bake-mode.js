@@ -45,7 +45,8 @@
             showIngredients: window.innerWidth > 760,
             checkedIngredients: Object.assign({}, options.checkedIngredients || {}),
             wakeLockActive: false,
-            onLogBake: options.onLogBake || null
+            onLogBake: options.onLogBake || null,
+            onClose: options.onClose || null
         };
 
         var overlay = document.getElementById('bake-mode-overlay');
@@ -57,7 +58,8 @@
         render();
     }
 
-    function close() {
+    function close(fromPopState) {
+        var onCloseCb = activeSession && activeSession.onClose;
         activeSession = null;
         releaseWakeLock();
         var overlay = document.getElementById('bake-mode-overlay');
@@ -65,6 +67,9 @@
         overlay.innerHTML = '';
         document.body.classList.remove('bake-mode-active');
         document.body.style.overflow = '';
+        if (typeof onCloseCb === 'function') {
+            onCloseCb(Boolean(fromPopState));
+        }
     }
 
     function isOpen() {

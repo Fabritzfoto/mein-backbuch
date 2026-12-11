@@ -31,6 +31,133 @@
     var editorDraft = null;
     var editorIsNew = true;
 
+    // Scroll memory, scroll-to-top animation & History API back-navigation
+    var LIST_VIEWS = { recipes: true, chronik: true, collections: true, pantry: true, shopping: true };
+    var viewScrollPositions = {};
+    var historyDepth = 0;
+    var historyInitialized = false;
+    var activeHistoryOverlay = null;
+    var staleOverlayEntry = false;
+    var scrollAnimId = null;
+    var scrollRafPending = false;
+
+    function getScrollY() {
+        return Math.max(
+            window.pageYOffset || 0,
+            document.documentElement ? (document.documentElement.scrollTop || 0) : 0,
+            document.body ? (document.body.scrollTop || 0) : 0
+        );
+    }
+
+    function cancelScrollAnim() {
+        if (scrollAnimId !== null) {
+            cancelAnimationFrame(scrollAnimId);
+            scrollAnimId = null;
+        }
+    }
+
+    function setScrollY(y) {
+        cancelScrollAnim();
+        var target = Math.max(0, Math.round(Number(y) || 0));
+        window.scrollTo(0, target);
+        if (document.documentElement) document.documentElement.scrollTop = target;
+        if (document.body) document.body.scrollTop = target;
+        var main = document.getElementById('main-content');
+        if (main) main.scrollTop = 0;
+    }
+
+    function smoothScrollToTop(durationMs) {
+        cancelScrollAnim();
+        var startY = getScrollY();
+        if (startY <= 2) {
+            setScrollY(0);
+            updateScrollTopButton();
+            return;
+        }
+        var dur = Math.max(120, Number(durationMs) || 240);
+        var startTs = null;
+        function step(ts) {
+            if (startTs === null) startTs = ts;
+            var p = Math.min(1, (ts - startTs) / dur);
+            var eased = 1 - Math.pow(1 - p, 3);
+            var cur = Math.round(startY * (1 - eased));
+            window.scrollTo(0, cur);
+            if (document.documentElement) document.documentElement.scrollTop = cur;
+            if (document.body) document.body.scrollTop = cur;
+            if (p < 1) {
+                scrollAnimId = requestAnimationFrame(step);
+            } else {
+                scrollAnimId = null;
+                updateScrollTopButton();
+            }
+        }
+        scrollAnimId = requestAnimationFrame(step);
+    }
+
+    function updateScrollTopButton() {
+        var btn = document.getElementById('scroll-top-btn');
+        if (!btn) return;
+        var modalOpen = !document.getElementById('modal-backdrop').classList.contains('hidden');
+        var bakeOpen = global.BackbuchBakeMode && global.BackbuchBakeMode.isOpen();
+        if (modalOpen || bakeOpen) {
+            btn.classList.remove('visible');
+            return;
+        }
+        var show = false;
+        if (currentView === 'recipes') {
+            var filterPanel = document.querySelector('#main-content .filter-panel');
+            if (filterPanel) {
+                var threshold = window.innerWidth <= 760 ? 58 : 10;
+                show = filterPanel.getBoundingClientRect().bottom < threshold;
+            } else {
+                show = getScrollY() > 260;
+            }
+        } else {
+            show = getScrollY() > 320;
+        }
+        btn.classList.toggle('visible', show);
+    }
+
+    function scheduleScrollBtnUpdate() {
+        if (scrollRafPending) return;
+        scrollRafPending = true;
+        requestAnimationFrame(function () {
+            scrollRafPending = false;
+            updateScrollTopButton();
+        });
+    }
+
+    function pushOverlayHistory(kind) {
+        if (!historyInitialized || !window.history || typeof window.history.pushState !== 'function') return;
+        if (activeHistoryOverlay === kind) return;
+        var entry = { bbApp: true, view: currentView, recipeId: activeRecipeId || null, overlay: kind };
+        if (staleOverlayEntry) {
+            staleOverlayEntry = false;
+            try { window.history.replaceState(entry, ''); } catch (e) { }
+        } else {
+            historyDepth++;
+            try { window.history.pushState(entry, ''); } catch (e) { }
+        }
+        activeHistoryOverlay = kind;
+    }
+
+    function markOverlayClosed(kind, fromPopState) {
+        if (activeHistoryOverlay === kind) {
+            activeHistoryOverlay = null;
+            if (!fromPopState) {
+                staleOverlayEntry = true;
+            }
+        }
+    }
+
+    function goBackOr(fallbackView, fallbackOpts) {
+        if (historyDepth > 0 && window.history && typeof window.history.back === 'function') {
+            window.history.back();
+            return;
+        }
+        navigate(fallbackView || 'recipes', Object.assign({ restoreScroll: true }, fallbackOpts || {}));
+    }
+
     function createFreshDetailState() {
         return {
             scaleFactor: 1,
@@ -140,13 +267,31 @@
         });
         var moreTab = document.getElementById('mb-tab-more');
         if (moreTab) {
-            var isMore = ['collections', 'pantry', 'helpers', 'settings'].indexOf(navView) !== -1;
+            var isMore = ['chronik', 'collections', 'pantry', 'helpers', 'settings'].indexOf(navView) !== -1;
             moreTab.classList.toggle('active', isMore);
         }
     }
 
     function navigate(view, opts) {
         opts = opts || {};
+
+        // Save current list view scroll position before switching away
+        if (historyInitialized && LIST_VIEWS[currentView] && view !== currentView) {
+            viewScrollPositions[currentView] = getScrollY();
+        }
+
+        // Tapping the already-active nav tab scrolls smoothly back to top
+        if (historyInitialized && view === currentView && !opts.recipeId && !opts.fromPopState && !opts.forceRender && !opts.replaceHistory) {
+            if (opts.resetScroll) {
+                viewScrollPositions[view] = 0;
+                renderCurrentView();
+            }
+            if (getScrollY() > 20) {
+                smoothScrollToTop(240);
+            }
+            return;
+        }
+
         currentView = view;
         if (opts.recipeId) {
             activeRecipeId = opts.recipeId;
@@ -155,12 +300,48 @@
             if (rec) {
                 detailState.activeFormLabel = global.BackbuchMath.describeForm(rec.baseForm);
             }
+        } else if (view !== 'recipe-detail' && view !== 'recipe-editor') {
+            activeRecipeId = null;
         }
+
+        if (!opts.fromPopState && window.history && typeof window.history.pushState === 'function') {
+            var histEntry = { bbApp: true, view: currentView, recipeId: activeRecipeId || null, overlay: null };
+            if (!historyInitialized || opts.replaceHistory || staleOverlayEntry) {
+                staleOverlayEntry = false;
+                activeHistoryOverlay = null;
+                historyInitialized = true;
+                try { window.history.replaceState(histEntry, ''); } catch (e) { }
+            } else {
+                activeHistoryOverlay = null;
+                historyDepth++;
+                try { window.history.pushState(histEntry, ''); } catch (e) { }
+            }
+        }
+
         highlightNav();
         renderCurrentView();
-        var main = document.getElementById('main-content');
-        if (main) main.scrollTop = 0;
-        window.scrollTo(0, 0);
+
+        var targetY = 0;
+        if (opts.resetScroll) {
+            viewScrollPositions[view] = 0;
+            targetY = 0;
+        } else if (opts.restoreScroll && LIST_VIEWS[view]) {
+            targetY = viewScrollPositions[view] || 0;
+        }
+
+        setScrollY(targetY);
+        requestAnimationFrame(function () {
+            setScrollY(targetY);
+            updateScrollTopButton();
+            if (targetY > 0) {
+                setTimeout(function () {
+                    if (currentView === view) {
+                        setScrollY(targetY);
+                        updateScrollTopButton();
+                    }
+                }, 60);
+            }
+        });
     }
 
     function findRecipe(id) {
@@ -269,6 +450,7 @@
             global.BackbuchGDrive.hydrateDriveImages(main);
         }
         updateDriveAuthBanner();
+        updateScrollTopButton();
     }
 
     /* ============================================================
@@ -336,6 +518,7 @@
         if (favChip) {
             favChip.addEventListener('click', function () {
                 filters.onlyFavorites = !filters.onlyFavorites;
+                viewScrollPositions.recipes = 0;
                 renderCurrentView();
             });
         }
@@ -352,6 +535,7 @@
         if (resetBtn) {
             resetBtn.addEventListener('click', function () {
                 filters = { query: '', category: '', collection: '', source: '', maxMinutes: '', difficulty: '', bakedPeriod: '', onlyFavorites: false, tag: '', sort: filters.sort };
+                viewScrollPositions.recipes = 0;
                 renderCurrentView();
             });
         }
@@ -361,6 +545,7 @@
             if (sel) {
                 sel.addEventListener('change', function () {
                     filters[key] = sel.value;
+                    viewScrollPositions.recipes = 0;
                     renderCurrentView();
                 });
             }
@@ -410,7 +595,7 @@
 
     function wireRecipeDetailView(main, recipe) {
         main.querySelector('#btn-detail-back').addEventListener('click', function () {
-            navigate('recipes');
+            goBackOr('recipes', { restoreScroll: true });
         });
 
         main.querySelector('#btn-detail-fav').addEventListener('click', function () {
@@ -465,7 +650,7 @@
         main.querySelectorAll('[data-jump-source]').forEach(function (btn) {
             btn.addEventListener('click', function () {
                 filters.source = btn.getAttribute('data-jump-source');
-                navigate('recipes');
+                navigate('recipes', { resetScroll: true });
             });
         });
 
@@ -498,6 +683,7 @@
         });
 
         main.querySelector('#btn-start-bake-mode').addEventListener('click', function () {
+            pushOverlayHistory('bake');
             global.BackbuchBakeMode.open(recipe, {
                 scaleFactor: detailState.scaleFactor,
                 formLabel: detailState.activeFormLabel,
@@ -510,8 +696,13 @@
                     persist(true);
                     toast('🎉 Als heute gebacken eingetragen!');
                     renderCurrentView();
+                },
+                onClose: function (fromPopState) {
+                    markOverlayClosed('bake', fromPopState);
+                    updateScrollTopButton();
                 }
             });
+            updateScrollTopButton();
         });
 
         main.querySelectorAll('[data-rate-recipe]').forEach(function (btn) {
@@ -787,9 +978,9 @@
 
         var cancelHandler = function () {
             if (!editorIsNew && editorDraft && editorDraft.id) {
-                navigate('recipe-detail', { recipeId: editorDraft.id });
+                goBackOr('recipe-detail', { recipeId: editorDraft.id });
             } else {
-                navigate('recipes');
+                goBackOr('recipes', { restoreScroll: true });
             }
         };
 
@@ -1082,7 +1273,7 @@
         main.querySelectorAll('[data-open-collection]').forEach(function (btn) {
             btn.addEventListener('click', function () {
                 filters.collection = btn.getAttribute('data-open-collection');
-                navigate('recipes');
+                navigate('recipes', { resetScroll: true });
             });
         });
 
@@ -1643,6 +1834,7 @@
     function openModal(title, bodyHtml, opts) {
         opts = opts || {};
         var backdrop = document.getElementById('modal-backdrop');
+        var wasHidden = backdrop.classList.contains('hidden');
         var card = document.getElementById('modal-card');
         card.className = 'modal-card' + (opts.wide ? ' modal-wide' : '');
         card.innerHTML = ''
@@ -1652,12 +1844,20 @@
             + '</div>'
             + bodyHtml;
         backdrop.classList.remove('hidden');
-        card.querySelector('#modal-close-btn').addEventListener('click', closeModal);
+        if (wasHidden) {
+            pushOverlayHistory('modal');
+        }
+        updateScrollTopButton();
+        card.querySelector('#modal-close-btn').addEventListener('click', function () { closeModal(); });
     }
 
-    function closeModal() {
+    function closeModal(opts) {
+        opts = opts || {};
         var backdrop = document.getElementById('modal-backdrop');
+        if (backdrop.classList.contains('hidden')) return;
         backdrop.classList.add('hidden');
+        markOverlayClosed('modal', Boolean(opts.fromPopState));
+        updateScrollTopButton();
     }
 
     async function openScanLightbox(imgUrl, title) {
@@ -2280,8 +2480,15 @@
 
     function renderTimerDock(timers) {
         var dock = document.getElementById('timer-dock');
+        var hasTimers = Boolean(timers && timers.length > 0);
+        var mbt = document.getElementById('mobile-badge-timers');
+        if (mbt) {
+            mbt.textContent = String(hasTimers ? timers.length : 0);
+            mbt.classList.toggle('hidden', !hasTimers);
+        }
         if (!dock) return;
-        if (!timers || timers.length === 0) {
+        document.body.classList.toggle('has-active-timers', hasTimers);
+        if (!hasTimers) {
             dock.classList.add('hidden');
             dock.innerHTML = '';
             return;
@@ -2364,12 +2571,19 @@
 
     function openMobileSheet() {
         var b = document.getElementById('mobile-more-backdrop');
-        if (b) b.classList.remove('hidden');
+        if (b && b.classList.contains('hidden')) {
+            b.classList.remove('hidden');
+            pushOverlayHistory('sheet');
+        }
     }
 
-    function closeMobileSheet() {
+    function closeMobileSheet(opts) {
+        opts = opts || {};
         var b = document.getElementById('mobile-more-backdrop');
-        if (b) b.classList.add('hidden');
+        if (b && !b.classList.contains('hidden')) {
+            b.classList.add('hidden');
+            markOverlayClosed('sheet', Boolean(opts.fromPopState));
+        }
     }
 
     /* ============================================================
@@ -2377,6 +2591,10 @@
        ============================================================ */
 
     async function init() {
+        if (window.history && 'scrollRestoration' in window.history) {
+            window.history.scrollRestoration = 'manual';
+        }
+
         // Register PWA Service Worker (for installable Android app)
         if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost')) {
             navigator.serviceWorker.register('sw.js').catch(function () { });
@@ -2427,8 +2645,12 @@
         document.querySelectorAll('.nav-item[data-view]').forEach(function (btn) {
             btn.addEventListener('click', function () {
                 var target = btn.getAttribute('data-view');
-                if (target === 'recipes') filters.collection = '';
-                navigate(target);
+                var resetFilter = false;
+                if (target === 'recipes' && filters.collection) {
+                    filters.collection = '';
+                    resetFilter = true;
+                }
+                navigate(target, { restoreScroll: !resetFilter && target === 'recipes', resetScroll: resetFilter, forceRender: resetFilter });
             });
         });
 
@@ -2466,12 +2688,16 @@
             btn.addEventListener('click', function () {
                 closeMobileSheet();
                 var v = btn.getAttribute('data-mb-view');
-                if (v === 'recipes') filters.collection = '';
-                navigate(v);
+                var resetFilter = false;
+                if (v === 'recipes' && filters.collection) {
+                    filters.collection = '';
+                    resetFilter = true;
+                }
+                navigate(v, { restoreScroll: !resetFilter && v === 'recipes', resetScroll: resetFilter, forceRender: resetFilter });
             });
         });
-        var mbImport = document.getElementById('mb-tab-import');
-        if (mbImport) mbImport.addEventListener('click', function () { closeMobileSheet(); openQuickImportModal('ai'); });
+        var mbTimer = document.getElementById('mb-tab-timer');
+        if (mbTimer) mbTimer.addEventListener('click', function () { closeMobileSheet(); openTimerModal(''); });
         var mbMore = document.getElementById('mb-tab-more');
         if (mbMore) mbMore.addEventListener('click', openMobileSheet);
 
@@ -2487,16 +2713,8 @@
                 navigate(btn.getAttribute('data-sheet-view'));
             });
         });
-        var shTimer = document.getElementById('sheet-action-timer');
-        if (shTimer) shTimer.addEventListener('click', function () { closeMobileSheet(); openTimerModal(''); });
-        var shTheme = document.getElementById('sheet-action-theme');
-        if (shTheme) shTheme.addEventListener('click', function () {
-            closeMobileSheet();
-            state.settings.theme = state.settings.theme === 'dark' ? 'light' : 'dark';
-            applyTheme();
-            persist(true);
-            if (currentView === 'settings') renderCurrentView();
-        });
+        var shImport = document.getElementById('sheet-action-import');
+        if (shImport) shImport.addEventListener('click', function () { closeMobileSheet(); openQuickImportModal('ai'); });
 
         // Close modal on backdrop click or Escape
         document.getElementById('modal-backdrop').addEventListener('click', function (e) {
@@ -2514,6 +2732,57 @@
                     var q = document.getElementById('filter-query');
                     if (q) q.focus();
                 }, 30);
+            }
+        });
+
+        // Scroll-to-top button & scroll listeners
+        var scrollTopBtn = document.getElementById('scroll-top-btn');
+        if (scrollTopBtn) {
+            scrollTopBtn.addEventListener('click', function () {
+                smoothScrollToTop(240);
+            });
+        }
+        window.addEventListener('scroll', scheduleScrollBtnUpdate, { passive: true });
+        document.body.addEventListener('scroll', scheduleScrollBtnUpdate, { passive: true });
+        window.addEventListener('wheel', cancelScrollAnim, { passive: true });
+        window.addEventListener('touchstart', cancelScrollAnim, { passive: true });
+
+        // Browser / Android hardware Back button & swipe-back navigation
+        window.addEventListener('popstate', function (ev) {
+            if (historyDepth > 0) historyDepth--;
+
+            var modalEl = document.getElementById('modal-backdrop');
+            if (modalEl && !modalEl.classList.contains('hidden')) {
+                closeModal({ fromPopState: true });
+                return;
+            }
+            if (global.BackbuchBakeMode && global.BackbuchBakeMode.isOpen()) {
+                global.BackbuchBakeMode.close(true);
+                return;
+            }
+            var sheetEl = document.getElementById('mobile-more-backdrop');
+            if (sheetEl && !sheetEl.classList.contains('hidden')) {
+                closeMobileSheet({ fromPopState: true });
+                return;
+            }
+
+            var st = ev.state;
+            if (staleOverlayEntry) {
+                staleOverlayEntry = false;
+                if (st && st.bbApp && st.view === currentView && (st.view !== 'recipe-detail' || st.recipeId === activeRecipeId) && historyDepth > 0) {
+                    window.history.back();
+                    return;
+                }
+            }
+
+            if (st && st.bbApp && st.view) {
+                navigate(st.view, {
+                    recipeId: st.recipeId || null,
+                    fromPopState: true,
+                    restoreScroll: Boolean(LIST_VIEWS[st.view])
+                });
+            } else if (currentView !== 'recipes') {
+                navigate('recipes', { fromPopState: true, restoreScroll: true });
             }
         });
 
