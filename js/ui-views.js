@@ -180,8 +180,19 @@
         return list;
     }
 
-    function renderRecipeCardsHtml(recipes) {
+    function renderRecipeCardsHtml(recipes, totalRecipeCount) {
         if (!recipes.length) {
+            if (totalRecipeCount === 0) {
+                return '<div class="empty-state">'
+                    + '<h3>Willkommen in deinem Backbuch!</h3>'
+                    + '<p style="margin-bottom:14px;">Hier liegen noch keine Rezepte. Verbinde dich mit Google Drive, importiere Rezepte oder lege direkt dein erstes Lieblingsrezept an.</p>'
+                    + '<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">'
+                    +   '<button type="button" class="btn btn-primary" data-action="open-drive-settings">☁️ Mit Google Drive verbinden</button>'
+                    +   '<button type="button" class="btn btn-soft" data-action="quick-import">✨ Rezept importieren</button>'
+                    +   '<button type="button" class="btn btn-outline" data-action="new-recipe">+ Neues Rezept</button>'
+                    + '</div>'
+                    + '</div>';
+            }
             return '<div class="empty-state">'
                 + '<h3>Keine passenden Rezepte gefunden</h3>'
                 + '<p style="margin-bottom:14px;">Ändere deine Filter oder lege direkt ein neues Lieblingsrezept an.</p>'
@@ -316,7 +327,7 @@
             +     '</select>'
             +   '</div>'
             + '</section>'
-            + '<div id="recipes-grid-host">' + renderRecipeCardsHtml(matched) + '</div>';
+            + '<div id="recipes-grid-host">' + renderRecipeCardsHtml(matched, (state.recipes || []).length) + '</div>';
     }
 
     /* ============================================================

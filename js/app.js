@@ -484,6 +484,12 @@
         root.querySelectorAll('[data-action="quick-import"]').forEach(function (btn) {
             btn.addEventListener('click', openQuickImportModal);
         });
+        root.querySelectorAll('[data-action="open-drive-settings"]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                settingsUi.driveOpen = true;
+                navigate('settings', { resetScroll: true });
+            });
+        });
     }
 
     function wireRecipesView(main) {
@@ -497,7 +503,7 @@
                 var gridHost = main.querySelector('#recipes-grid-host');
                 var countLine = main.querySelector('#recipes-count-line');
                 if (gridHost) {
-                    gridHost.innerHTML = global.BackbuchViews.renderRecipeCardsHtml(matched);
+                    gridHost.innerHTML = global.BackbuchViews.renderRecipeCardsHtml(matched, (state.recipes || []).length);
                     wireRecipeCardsEvents(gridHost);
                     if (global.BackbuchGDrive) global.BackbuchGDrive.hydrateDriveImages(gridHost);
                 }
