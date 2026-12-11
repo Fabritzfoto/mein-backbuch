@@ -1,4 +1,4 @@
-var CACHE_NAME = 'mein-backbuch-shell-v5';
+var CACHE_NAME = 'mein-backbuch-shell-v7';
 var SHELL_ASSETS = [
     './',
     './index.html',

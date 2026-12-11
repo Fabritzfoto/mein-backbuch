@@ -3,7 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#C85A32">
+    <meta name="theme-color" id="meta-theme-color" content="#261F1B">
+    <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-title" content="Mein Backbuch">
     <title>Mein Backbuch</title>
@@ -11,7 +12,6 @@
     <link rel="icon" type="image/png" href="icons/icon-192.png">
     <link rel="apple-touch-icon" href="icons/icon-192.png">
     <link rel="stylesheet" href="styles.css">
-    <script src="https://accounts.google.com/gsi/client" async defer onerror="window.__backbuchGisFailed=true"></script>
 </head>
 <body>
     <!-- Mobile Top Header (shown <= 760px) -->
@@ -100,11 +100,7 @@
                 <button type="button" class="btn btn-outline btn-sm btn-block" id="btn-open-timer-modal">
                     ⏱️ Back-Timer starten
                 </button>
-                <div class="sidebar-footer-row">
-                    <button type="button" class="icon-pill" id="btn-toggle-theme" title="Hell- / Dunkelmodus umschalten">
-                        <span id="theme-toggle-icon">🌙</span>
-                        <span id="theme-toggle-label">Dunkel</span>
-                    </button>
+                <div class="sidebar-footer-row" style="justify-content:center;">
                     <button type="button" class="save-status-btn" id="btn-sync-now" title="Status / Jetzt synchronisieren">
                         <span class="save-status" id="save-status">Bereit</span>
                     </button>
@@ -159,8 +155,7 @@
                 <button type="button" class="sheet-item" data-sheet-view="pantry">🧺<span>Was backen?</span></button>
                 <button type="button" class="sheet-item" data-sheet-view="helpers">⚖️<span>Küchen-Helfer</span></button>
                 <button type="button" class="sheet-item" id="sheet-action-timer">⏱️<span>Back-Timer</span></button>
-                <button type="button" class="sheet-item" id="sheet-action-theme">🌓<span>Hell / Dunkel</span></button>
-                <button type="button" class="sheet-item" data-sheet-view="settings">☁️<span>Cloud &amp; Setup</span></button>
+                <button type="button" class="sheet-item sheet-item-wide" data-sheet-view="settings">⚙️<span>Einstellungen &amp; Cloud</span></button>
             </div>
         </div>
     </div>

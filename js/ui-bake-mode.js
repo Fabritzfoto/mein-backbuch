@@ -50,6 +50,7 @@
 
         var overlay = document.getElementById('bake-mode-overlay');
         overlay.classList.remove('hidden');
+        document.body.classList.add('bake-mode-active');
         document.body.style.overflow = 'hidden';
 
         requestWakeLock();
@@ -62,6 +63,7 @@
         var overlay = document.getElementById('bake-mode-overlay');
         overlay.classList.add('hidden');
         overlay.innerHTML = '';
+        document.body.classList.remove('bake-mode-active');
         document.body.style.overflow = '';
     }
 

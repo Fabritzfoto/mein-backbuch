@@ -207,9 +207,6 @@
                 + '<div class="recipe-card-body">'
                 +   '<h3>' + esc(rec.title) + '</h3>'
                 +   (rec.subtitle ? '<p class="recipe-card-sub">' + esc(rec.subtitle) + '</p>' : '')
-                +   '<div class="detail-badges">'
-                +     (rec.tags || []).slice(0, 3).map(function (t) { return '<span class="pill">#' + esc(t) + '</span>'; }).join('')
-                +   '</div>'
                 +   '<div class="recipe-card-meta">'
                 +     '<span>⏱️ ' + esc(formatMinutes(activeMin)) + '</span>'
                 +     (rec.ovenTemp ? '<span>🔥 ' + esc(rec.ovenTemp) + ' °C</span>' : '')
@@ -225,16 +222,7 @@
     function renderRecipesView(container, state, filters) {
         var matched = filterRecipes(state, filters);
 
-        // Gather top tags
-        var tagCounts = {};
-        (state.recipes || []).forEach(function (r) {
-            (r.tags || []).forEach(function (t) {
-                tagCounts[t] = (tagCounts[t] || 0) + 1;
-            });
-        });
-        var topTags = Object.keys(tagCounts).sort(function (a, b) { return tagCounts[b] - tagCounts[a]; }).slice(0, 10);
-
-        var hasActiveFilter = Boolean(filters.query || filters.category || filters.collection || filters.source || filters.difficulty || filters.maxMinutes || filters.onlyFavorites || filters.tag || filters.bakedPeriod);
+        var hasActiveFilter = Boolean(filters.query || filters.category || filters.collection || filters.source || filters.difficulty || filters.maxMinutes || filters.onlyFavorites || filters.bakedPeriod);
         var thisYear = new Date().getFullYear();
         var lastYear = thisYear - 1;
         var sourcesInfo = collectSortedSources(state.recipes);
@@ -267,7 +255,7 @@
             +   '<div class="search-row">'
             +     '<div class="search-box">'
             +       '<span class="search-ico">🔍</span>'
-            +       '<input type="text" class="input" id="filter-query" placeholder="Rezepte, Zutaten, Tags oder Notizen durchsuchen … (Strg+K)" value="' + esc(filters.query || '') + '">'
+            +       '<input type="text" class="input" id="filter-query" placeholder="Rezepte, Zutaten, Quellen oder Notizen durchsuchen … (Strg+K)" value="' + esc(filters.query || '') + '">'
             +       (filters.query ? '<button type="button" class="search-clear" id="btn-clear-query" title="Suche leeren">✕</button>' : '')
             +     '</div>'
             +     '<button type="button" class="chip ' + (filters.onlyFavorites ? 'active' : '') + '" id="filter-fav-chip">♥ Nur Favoriten</button>'
@@ -327,13 +315,6 @@
             +       '<option value="mostBaked" ' + (filters.sort === 'mostBaked' ? 'selected' : '') + '>Am häufigsten gebacken</option>'
             +     '</select>'
             +   '</div>'
-            +   (topTags.length
-                    ? '<div class="chip-row"><span style="font-size:0.8rem;color:var(--text-soft);margin-right:4px;">Tags:</span>'
-                        + topTags.map(function (t) {
-                            return '<button type="button" class="chip ' + (filters.tag === t ? 'active' : '') + '" data-filter-tag="' + esc(t) + '">#' + esc(t) + '</button>';
-                        }).join('')
-                        + '</div>'
-                    : '')
             + '</section>'
             + '<div id="recipes-grid-host">' + renderRecipeCardsHtml(matched) + '</div>';
     }
@@ -462,7 +443,6 @@
             +     (recipe.subtitle ? '<p style="color:var(--text-muted);font-size:1rem;">' + esc(recipe.subtitle) + '</p>' : '')
             +     '<div class="detail-badges">'
             +       '<div class="star-picker" title="Bewertung ändern">' + starButtons + '</div>'
-            +       (recipe.tags || []).map(function (t) { return '<span class="pill">#' + esc(t) + '</span>'; }).join('')
             +     '</div>'
             +     '<div class="kpi-strip">'
             +       '<div class="kpi-box"><small>Vorbereitung</small><strong>' + esc(formatMinutes(recipe.prepMinutes)) + '</strong></div>'
@@ -660,8 +640,7 @@
             +     '</select></div>'
             +     '<div class="field"><label for="ed-source">Quelle / Herkunft (optional)</label><input type="text" id="ed-source" class="input" list="source-suggestions" placeholder="z. B. Dr. Oetker, Rewe, @backAccount, Omas Kochbuch" value="' + esc(draft.source || '') + '"></div>'
             +     '<div class="field"><label for="ed-source-url">Original-Link / Instagram-Reel (optional)</label><input type="url" id="ed-source-url" class="input" placeholder="https://www.instagram.com/reel/…" value="' + esc(draft.sourceUrl || '') + '"></div>'
-            +     '<div class="field"><label for="ed-tags">Tags (mit Komma trennen)</label><input type="text" id="ed-tags" class="input" placeholder="z. B. Apfel, Schnell, Weihnachten, Vegan" value="' + esc((draft.tags || []).join(', ')) + '"></div>'
-            +     '<div class="field"><label>Sammlungen / Hefte</label><div class="chip-row" style="padding-top:4px;">'
+            +     '<div class="field" style="grid-column:1/-1;"><label>Sammlungen / Hefte</label><div class="chip-row" style="padding-top:4px;">'
             +       (state.collections || []).map(function (col) {
                         var active = (draft.collections || []).indexOf(col.id) !== -1;
                         return '<button type="button" class="chip ' + (active ? 'active' : '') + '" data-ed-col="' + esc(col.id) + '">🗂️ ' + esc(col.name) + '</button>';

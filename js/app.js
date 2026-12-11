@@ -88,6 +88,10 @@
     function applyTheme() {
         var dark = state && state.settings && state.settings.theme === 'dark';
         document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+        var metaTheme = document.getElementById('meta-theme-color');
+        if (metaTheme) {
+            metaTheme.setAttribute('content', dark ? '#1A1512' : '#2D221B');
+        }
         var icon = document.getElementById('theme-toggle-icon');
         var label = document.getElementById('theme-toggle-label');
         if (icon) icon.textContent = dark ? '☀️' : '🌙';
@@ -368,14 +372,6 @@
         bindSelect('#filter-difficulty', 'difficulty');
         bindSelect('#filter-baked', 'bakedPeriod');
         bindSelect('#filter-sort', 'sort');
-
-        main.querySelectorAll('[data-filter-tag]').forEach(function (btn) {
-            btn.addEventListener('click', function () {
-                var t = btn.getAttribute('data-filter-tag');
-                filters.tag = (filters.tag === t) ? '' : t;
-                renderCurrentView();
-            });
-        });
 
         var randomBtn = main.querySelector('#btn-random-recipe');
         if (randomBtn) {
@@ -698,10 +694,7 @@
         editorDraft.difficulty = val('#ed-difficulty') || 'Mittel';
         editorDraft.source = val('#ed-source').trim();
         editorDraft.sourceUrl = val('#ed-source-url').trim();
-        editorDraft.tags = val('#ed-tags')
-            .split(',')
-            .map(function (t) { return t.trim().replace(/^#/, ''); })
-            .filter(Boolean);
+        editorDraft.tags = Array.isArray(editorDraft.tags) ? editorDraft.tags : [];
 
         editorDraft.prepMinutes = Math.max(0, Number(val('#ed-prep')) || 0);
         editorDraft.bakeMinutes = Math.max(0, Number(val('#ed-bake')) || 0);
@@ -2448,12 +2441,15 @@
         document.getElementById('btn-open-timer-modal').addEventListener('click', function () {
             openTimerModal('');
         });
-        document.getElementById('btn-toggle-theme').addEventListener('click', function () {
-            state.settings.theme = state.settings.theme === 'dark' ? 'light' : 'dark';
-            applyTheme();
-            persist(true);
-            if (currentView === 'settings') renderCurrentView();
-        });
+        var toggleThemeBtn = document.getElementById('btn-toggle-theme');
+        if (toggleThemeBtn) {
+            toggleThemeBtn.addEventListener('click', function () {
+                state.settings.theme = state.settings.theme === 'dark' ? 'light' : 'dark';
+                applyTheme();
+                persist(true);
+                if (currentView === 'settings') renderCurrentView();
+            });
+        }
 
         var syncNowBtn = document.getElementById('btn-sync-now');
         if (syncNowBtn) syncNowBtn.addEventListener('click', triggerManualSync);
