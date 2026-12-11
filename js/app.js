@@ -7,6 +7,7 @@
     var activeHelperTab = 'oven';
     var cachedBackups = [];
     var cachedGeminiConfig = { configured: false, model: 'gemini-2.5-flash', maskedKey: '' };
+    var settingsUi = { driveOpen: null, geminiOpen: null, geminiModels: null, geminiModelsFetchedAt: '', forceCustomModel: false };
 
     var chronikState = {
         year: 'all',
@@ -429,7 +430,7 @@
             wireHelpersView(main);
         } else if (currentView === 'settings') {
             var dStatus = global.BackbuchGDrive ? global.BackbuchGDrive.getStatus() : null;
-            global.BackbuchViews.renderSettingsView(main, state, cachedBackups, cachedGeminiConfig, dStatus);
+            global.BackbuchViews.renderSettingsView(main, state, cachedBackups, cachedGeminiConfig, dStatus, settingsUi);
             wireSettingsView(main);
             try {
                 var results = await Promise.all([
@@ -440,7 +441,7 @@
                 if (results[1] && results[1].ok) cachedGeminiConfig = results[1];
                 if (currentView === 'settings') {
                     var freshDrive = global.BackbuchGDrive ? global.BackbuchGDrive.getStatus() : null;
-                    global.BackbuchViews.renderSettingsView(main, state, cachedBackups, cachedGeminiConfig, freshDrive);
+                    global.BackbuchViews.renderSettingsView(main, state, cachedBackups, cachedGeminiConfig, freshDrive, settingsUi);
                     wireSettingsView(main);
                 }
             } catch (e) { }
@@ -1796,16 +1797,87 @@
             });
         }
 
+        var detailsDrive = main.querySelector('#details-gdrive');
+        if (detailsDrive) {
+            detailsDrive.addEventListener('toggle', function () {
+                settingsUi.driveOpen = detailsDrive.open;
+            });
+        }
+        var detailsGemini = main.querySelector('#details-gemini');
+        if (detailsGemini) {
+            detailsGemini.addEventListener('toggle', function () {
+                settingsUi.geminiOpen = detailsGemini.open;
+            });
+        }
+
+        var modelSel = main.querySelector('#set-gemini-model');
+        var customWrap = main.querySelector('#set-gemini-model-custom-wrap');
+        var customInp = main.querySelector('#set-gemini-model-custom');
+        if (modelSel && customWrap) {
+            modelSel.addEventListener('change', function () {
+                var isCustom = modelSel.value === '__custom__';
+                settingsUi.forceCustomModel = isCustom;
+                customWrap.classList.toggle('hidden', !isCustom);
+                if (isCustom && customInp) customInp.focus();
+            });
+        }
+
+        var fetchModelsBtn = main.querySelector('#btn-fetch-gemini-models');
+        if (fetchModelsBtn) {
+            fetchModelsBtn.addEventListener('click', async function () {
+                var keyInputEl = main.querySelector('#set-gemini-key');
+                var typedKey = keyInputEl ? keyInputEl.value.trim() : '';
+                settingsUi.geminiOpen = true;
+                fetchModelsBtn.disabled = true;
+                fetchModelsBtn.textContent = '⏳ Lade Modelle …';
+                try {
+                    var res = await global.BackbuchApi.listGeminiModels(typedKey);
+                    if (res && res.ok && res.models && res.models.length) {
+                        settingsUi.geminiModels = res.models;
+                        settingsUi.geminiModelsFetchedAt = res.fetchedAt || '';
+                        settingsUi.forceCustomModel = false;
+                        toast('✓ ' + res.models.length + ' aktuelle Gemini-Modelle von Google geladen!');
+                        renderCurrentView();
+                    } else {
+                        toast((res && res.error) || 'Modelle konnten nicht geladen werden.');
+                        fetchModelsBtn.disabled = false;
+                        fetchModelsBtn.textContent = '🔄 Modelle live laden';
+                    }
+                } catch (err) {
+                    toast('Fehler beim Laden der Modelle: ' + err.message);
+                    fetchModelsBtn.disabled = false;
+                    fetchModelsBtn.textContent = '🔄 Modelle live laden';
+                }
+            });
+        }
+
         var geminiForm = main.querySelector('#gemini-config-form');
         if (geminiForm) {
             geminiForm.addEventListener('submit', async function (e) {
                 e.preventDefault();
+                settingsUi.geminiOpen = true;
                 var keyVal = main.querySelector('#set-gemini-key').value.trim();
-                var modelVal = main.querySelector('#set-gemini-model').value;
+                var selVal = main.querySelector('#set-gemini-model').value;
+                var modelVal = selVal === '__custom__'
+                    ? (customInp ? customInp.value.trim() : '')
+                    : selVal;
+                if (!modelVal) {
+                    toast('Bitte einen gültigen Modellnamen auswählen oder eingeben (z. B. gemini-2.5-flash).');
+                    return;
+                }
                 var res = await global.BackbuchApi.saveGeminiConfig({ apiKey: keyVal, model: modelVal });
                 if (res && res.ok) {
                     cachedGeminiConfig = res;
                     toast('✓ Gemini-API-Einstellungen gespeichert!');
+                    if (keyVal) {
+                        global.BackbuchApi.listGeminiModels(keyVal).then(function (mRes) {
+                            if (mRes && mRes.ok && mRes.models && mRes.models.length) {
+                                settingsUi.geminiModels = mRes.models;
+                                settingsUi.geminiModelsFetchedAt = mRes.fetchedAt || '';
+                                if (currentView === 'settings') renderCurrentView();
+                            }
+                        }).catch(function () { });
+                    }
                     renderCurrentView();
                 } else {
                     toast('Fehler: ' + ((res && res.error) || 'Konnte nicht gespeichert werden'));
@@ -1817,6 +1889,7 @@
         if (clearKeyBtn) {
             clearKeyBtn.addEventListener('click', async function () {
                 if (!window.confirm('Gespeicherten Gemini-API-Schlüssel wirklich entfernen?')) return;
+                settingsUi.geminiOpen = true;
                 var res = await global.BackbuchApi.saveGeminiConfig({ clearKey: true });
                 if (res && res.ok) {
                     cachedGeminiConfig = res;

@@ -4,6 +4,12 @@
     var LOCAL_STORAGE_KEY = 'mein_backbuch_state_v1';
     var PENDING_OFFLINE_KEY = 'mein_backbuch_pending_drive_sync_v1';
     var MOBILE_GEMINI_KEY_STORAGE = 'mein_backbuch_mobile_gemini_v1';
+    var GEMINI_MODELS_CACHE_KEY = 'mein_backbuch_gemini_models_v1';
+    var DEFAULT_GEMINI_MODELS = [
+        { id: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash (Empfohlen – schnell & günstig)' },
+        { id: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro (besonders stark bei schwerer Handschrift)' },
+        { id: 'gemini-2.5-flash-lite', displayName: 'Gemini 2.5 Flash-Lite (sehr sparsam)' }
+    ];
     var saveTimer = null;
     var serverAvailable = false;
     var statusCallback = null;
@@ -560,6 +566,126 @@
         return txt ? { ok: true, rawText: txt, model: m.model } : { ok: false, error: 'Keine Antwort von Gemini erhalten.' };
     }
 
+    function filterAndSortGeminiModels(rawList) {
+        var seen = {};
+        var cleaned = [];
+        (rawList || []).forEach(function (m) {
+            if (!m) return;
+            var rawId = String(m.id || m.name || '').trim();
+            if (rawId.indexOf('models/') === 0) rawId = rawId.substring(7);
+            var low = rawId.toLowerCase();
+            if (!rawId || low.indexOf('gemini-') !== 0) return;
+            if (/embedding|imagen|veo|tts|aqa|robotics|computer-use/.test(low)) return;
+            if (Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.indexOf('generateContent') === -1) return;
+            if (seen[rawId]) return;
+            seen[rawId] = true;
+            cleaned.push({
+                id: rawId,
+                displayName: String(m.displayName || rawId).trim()
+            });
+        });
+
+        function scoreModel(id) {
+            var low = id.toLowerCase();
+            var verMatch = low.match(/gemini-(\d+(?:\.\d+)?)/);
+            var ver = verMatch ? parseFloat(verMatch[1]) : 1;
+            var bonus = 0;
+            if (low.indexOf('flash') !== -1 && low.indexOf('lite') === -1) bonus += 0.35;
+            else if (low.indexOf('pro') !== -1) bonus += 0.25;
+            else if (low.indexOf('lite') !== -1) bonus += 0.15;
+            if (low.indexOf('exp') !== -1 || low.indexOf('preview') !== -1 || low.indexOf('thinking') !== -1) bonus -= 0.08;
+            if (/-\d{3,}$/.test(low)) bonus -= 0.05;
+            return ver * 10 + bonus;
+        }
+
+        cleaned.sort(function (a, b) {
+            var diff = scoreModel(b.id) - scoreModel(a.id);
+            return diff !== 0 ? diff : a.id.localeCompare(b.id);
+        });
+        return cleaned;
+    }
+
+    function getCachedGeminiModels() {
+        try {
+            var raw = localStorage.getItem(GEMINI_MODELS_CACHE_KEY);
+            if (raw) {
+                var parsed = JSON.parse(raw);
+                if (parsed && Array.isArray(parsed.models) && parsed.models.length > 0) {
+                    return {
+                        models: parsed.models,
+                        fetchedAt: parsed.fetchedAt || '',
+                        isLive: true
+                    };
+                }
+            }
+        } catch (e) { }
+        return {
+            models: DEFAULT_GEMINI_MODELS.slice(),
+            fetchedAt: '',
+            isLive: false
+        };
+    }
+
+    function saveCachedGeminiModels(models) {
+        var stamp = new Date().toLocaleDateString('de-DE') + ' ' + new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+        try {
+            localStorage.setItem(GEMINI_MODELS_CACHE_KEY, JSON.stringify({
+                models: models,
+                fetchedAt: stamp
+            }));
+        } catch (e) { }
+        return stamp;
+    }
+
+    async function listGeminiModels(optionalApiKey) {
+        var typedKey = String(optionalApiKey || '').trim();
+        var rawModels = null;
+
+        if (serverAvailable) {
+            try {
+                var res = await fetch('/api/gemini/models', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+                    body: JSON.stringify({ apiKey: typedKey })
+                });
+                if (res.status !== 404) {
+                    var data = await res.json();
+                    if (!res.ok || !data.ok) {
+                        return { ok: false, error: (data && data.error) || ('HTTP ' + res.status) };
+                    }
+                    rawModels = data.models || [];
+                }
+            } catch (e) {
+                return { ok: false, error: 'Verbindung zu lokalem Server fehlgeschlagen: ' + e.message };
+            }
+        }
+
+        if (rawModels === null) {
+            var m = readMobileGeminiConfig();
+            var effectiveKey = typedKey || (m && m.apiKey) || '';
+            if (!effectiveKey) {
+                return { ok: false, error: 'Bitte zuerst einen Gemini-API-Schlüssel eingeben oder speichern.' };
+            }
+            try {
+                var gRes = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=' + encodeURIComponent(effectiveKey));
+                var gJson = await gRes.json();
+                if (!gRes.ok) {
+                    return { ok: false, error: 'Google-API-Fehler: ' + ((gJson && gJson.error && gJson.error.message) || ('HTTP ' + gRes.status)) };
+                }
+                rawModels = (gJson && gJson.models) || [];
+            } catch (err) {
+                return { ok: false, error: 'Konnte Google-Modelle nicht abrufen (offline?): ' + err.message };
+            }
+        }
+
+        var sorted = filterAndSortGeminiModels(rawModels);
+        if (!sorted.length) {
+            return { ok: false, error: 'Es wurden keine passenden Gemini-Modelle für diesen Schlüssel gefunden.' };
+        }
+        var stamp = saveCachedGeminiModels(sorted);
+        return { ok: true, models: sorted, fetchedAt: stamp };
+    }
+
     global.BackbuchApi = {
         setStatusCallback: setStatusCallback,
         setRemoteMergeCallback: setRemoteMergeCallback,
@@ -584,6 +710,9 @@
         importImageFromUrl: importImageFromUrl,
         getGeminiConfig: getGeminiConfig,
         saveGeminiConfig: saveGeminiConfig,
-        extractWithGemini: extractWithGemini
+        extractWithGemini: extractWithGemini,
+        getCachedGeminiModels: getCachedGeminiModels,
+        listGeminiModels: listGeminiModels,
+        filterAndSortGeminiModels: filterAndSortGeminiModels
     };
 })(window);

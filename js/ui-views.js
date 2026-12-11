@@ -1257,12 +1257,33 @@
        8. SETTINGS & BACKUPS VIEW
        ============================================================ */
 
-    function renderSettingsView(container, state, backups, geminiConfig, driveStatus) {
+    function renderSettingsView(container, state, backups, geminiConfig, driveStatus, settingsUi) {
         var serverOn = global.BackbuchApi.isServerAvailable();
         var s = state.settings || {};
         var gCfg = geminiConfig || { configured: false, model: 'gemini-2.5-flash', maskedKey: '' };
         var dSt = driveStatus || (global.BackbuchGDrive ? global.BackbuchGDrive.getStatus() : { enabled: false, signedIn: false, clientId: '', userEmail: '', lastSyncedAt: '' });
         var driveActive = Boolean(dSt.enabled && dSt.signedIn);
+        var ui = settingsUi || {};
+
+        var driveOpen = (typeof ui.driveOpen === 'boolean') ? ui.driveOpen : !driveActive;
+        var geminiOpen = (typeof ui.geminiOpen === 'boolean') ? ui.geminiOpen : false;
+
+        var cachedModelsInfo = (global.BackbuchApi && global.BackbuchApi.getCachedGeminiModels)
+            ? global.BackbuchApi.getCachedGeminiModels()
+            : { models: [{ id: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash' }], fetchedAt: '', isLive: false };
+        var modelList = (ui.geminiModels && ui.geminiModels.length) ? ui.geminiModels : cachedModelsInfo.models;
+        var modelsFetchedAt = ui.geminiModelsFetchedAt || cachedModelsInfo.fetchedAt || '';
+        var currentModel = gCfg.model || 'gemini-2.5-flash';
+        var currentInList = modelList.some(function (m) { return m.id === currentModel; });
+        var useCustomModel = Boolean(ui.forceCustomModel) || !currentInList;
+
+        var modelOptionsHtml = modelList.map(function (m) {
+            var label = (m.displayName && m.displayName.toLowerCase() !== m.id.toLowerCase())
+                ? (m.id + ' — ' + m.displayName)
+                : m.id;
+            return '<option value="' + esc(m.id) + '" ' + (!useCustomModel && currentModel === m.id ? 'selected' : '') + '>' + esc(label) + '</option>';
+        }).join('')
+        + '<option value="__custom__" ' + (useCustomModel ? 'selected' : '') + '>✏️ Anderes Modell manuell eingeben …</option>';
 
         var backupRows = (backups && backups.length)
             ? backups.map(function (b) {
@@ -1277,52 +1298,26 @@
 
         var driveBadgeClass = driveActive ? 'pill-sage' : (dSt.enabled ? 'pill-honey' : '');
         var driveBadgeText = driveActive
-            ? ('✓ Verbunden' + (dSt.userEmail ? (' (' + dSt.userEmail + ')') : ''))
-            : (dSt.enabled ? 'Sitzung pausiert – kurz anmelden' : 'Nicht verbunden (Lokal-Modus)');
+            ? ('✓ Verbunden' + (dSt.userEmail ? (' · ' + dSt.userEmail) : ''))
+            : (dSt.enabled ? 'Sitzung pausiert' : 'Nicht verbunden');
 
         var originHint = (window.location.origin && window.location.origin !== 'null') ? window.location.origin : 'http://localhost:18425';
 
         container.innerHTML = ''
             + '<div class="page-header">'
             +   '<div>'
-            +     '<h2>Einstellungen &amp; Cloud-Sync</h2>'
-            +     '<p class="page-subtitle">Verbinde dein Google-Konto für PC &amp; Handy oder passe Darstellung und Sicherungen an.</p>'
+            +     '<h2>Einstellungen</h2>'
+            +     '<p class="page-subtitle">Darstellung, Back-Alltag, Datensicherungen und einmalige Cloud-/KI-Verbindungen.</p>'
             +   '</div>'
             + '</div>'
 
-            + '<section class="card" style="margin-bottom:20px;display:flex;flex-direction:column;gap:14px;">'
-            +   '<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">'
-            +     '<div>'
-            +       '<h3 style="font-size:1.25rem;">☁️ Google Drive Sync (PC &amp; Android-Handy)</h3>'
-            +       '<p class="page-subtitle">Eine einzige zentrale Datenbasis in deinem Google Drive (Ordner <code>MeinBackbuch/</code>) – keine dreifache Spiegelung, automatischer Konfliktschutz.</p>'
-            +     '</div>'
-            +     '<span class="pill ' + driveBadgeClass + '">' + esc(driveBadgeText) + '</span>'
+            // CATEGORY 1: DARSTELLUNG & BACK-ALLTAG
+            + '<div class="settings-category">'
+            +   '<div class="settings-cat-header">'
+            +     '<h3 class="settings-cat-title">🎨 Darstellung &amp; Back-Alltag</h3>'
+            +     '<span class="settings-cat-hint">Persönliche Vorlieben für den täglichen Gebrauch</span>'
             +   '</div>'
-            +   '<form id="gdrive-config-form" style="display:flex;flex-direction:column;gap:12px;">'
-            +     '<div class="field">'
-            +       '<label for="set-gdrive-client-id">Google OAuth Client-ID (Webanwendung – siehe <code>docs/GOOGLE_DRIVE_UND_HANDY_SETUP.md</code>)</label>'
-            +       '<input type="text" id="set-gdrive-client-id" class="input" placeholder="1234567890-xxxx.apps.googleusercontent.com" value="' + esc(dSt.clientId || '') + '">'
-            +       '<span style="font-size:0.78rem;color:var(--text-soft);">Aktuelle App-Adresse für Google Cloud „Autorisierte JavaScript-Ursprünge“: <code>' + esc(originHint) + '</code></span>'
-            +     '</div>'
-            +     '<div class="field">'
-            +       '<label for="set-gdrive-email-hint">Backbuch-Google-Konto (E-Mail-Adresse – verhindert falsches Standard-Konto auf dem Handy)</label>'
-            +       '<input type="email" id="set-gdrive-email-hint" class="input" placeholder="mein.backbuch@gmail.com" value="' + esc(dSt.preferredEmail || dSt.userEmail || '') + '" autocomplete="email">'
-            +       '<span style="font-size:0.78rem;color:var(--text-soft);">Trage hier die Gmail-Adresse deines Backbuch-Kontos ein, damit Google auf dem Handy nicht automatisch dein privates Hauptkonto auswählt.</span>'
-            +     '</div>'
-            +     '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">'
-            +       '<button type="submit" class="btn btn-primary" id="btn-gdrive-connect">' + (driveActive ? '🔄 Google-Konto wechseln / neu verbinden' : '☁️ Mit Google verbinden') + '</button>'
-            +       (driveActive ? '<button type="button" class="btn btn-soft" id="btn-gdrive-sync-now">🔄 Jetzt synchronisieren</button>' : '')
-            +       (driveActive && serverOn ? '<button type="button" class="btn btn-sage" id="btn-gdrive-migrate">📤 Lokale Rezepte &amp; Fotos nach Drive übertragen</button>' : '')
-            +       (dSt.enabled ? '<button type="button" class="btn btn-danger btn-sm" id="btn-gdrive-disconnect">Trennen (zurück zu Lokal)</button>' : '')
-            +     '</div>'
-            +     '<div id="gdrive-progress-box" class="alert-box alert-sage hidden"></div>'
-            +     (dSt.lastSyncedAt ? '<span style="font-size:0.82rem;color:var(--text-muted);">Letzte Synchronisation: ' + esc(dSt.lastSyncedAt) + '</span>' : '')
-            +   '</form>'
-            + '</section>'
-
-            + '<div class="split-2">'
             +   '<section class="card" style="display:flex;flex-direction:column;gap:16px;">'
-            +     '<h3 style="font-size:1.25rem;">Darstellung &amp; Alltag</h3>'
             +     '<div class="field"><label>Farbstil</label>'
             +       '<div class="chip-row">'
             +         '<button type="button" class="chip ' + (s.theme !== 'dark' ? 'active' : '') + '" data-set-theme="light">☀️ Warmes Backstuben-Design (Hell)</button>'
@@ -1343,17 +1338,23 @@
             +       '<span><strong>Kompakte Rezeptkarte beim Drucken (ca. A5-Breite)</strong><span class="ing-note">Ideal zum Ausschneiden und Abheften in einem kleinen Rezeptordner.</span></span>'
             +     '</label>'
             +   '</section>'
+            + '</div>'
 
+            // CATEGORY 2: SICHERUNGEN & DATEN
+            + '<div class="settings-category">'
+            +   '<div class="settings-cat-header">'
+            +     '<h3 class="settings-cat-title">💾 Sicherungen &amp; Daten</h3>'
+            +     '<span class="settings-cat-hint">Backups, Export und Wiederherstellung</span>'
+            +   '</div>'
             +   '<section class="card" style="display:flex;flex-direction:column;gap:14px;">'
-            +     '<h3 style="font-size:1.25rem;">Speicherort &amp; Sicherungen</h3>'
             +     '<div class="alert-box alert-sage"><span>' + (driveActive ? '☁️' : '💾') + '</span><span>' + (driveActive
                     ? '<strong>Zentraler Google-Drive-Speicher aktiv:</strong> Alle Rezepte &amp; Fotos liegen privat in <code>Google Drive / MeinBackbuch/</code> inklusive automatischer täglicher Cloud-Backups.'
                     : (serverOn
                         ? '<strong>Lokale Dateispeicherung aktiv:</strong> Alle Rezepte liegen in <code>data/rezepte.json</code>, Fotos in <code>data/bilder/</code>. Jeden Tag wird automatisch ein Backup angelegt.'
-                        : '<strong>Browser-Speicher aktiv:</strong> Verbinde oben Google Drive für automatische Synchronisation zwischen PC und Handy.')) + '</span></div>'
+                        : '<strong>Browser-Speicher aktiv:</strong> Verbinde unten Google Drive für automatische Synchronisation zwischen PC und Handy.')) + '</span></div>'
             +     '<div style="display:flex;flex-wrap:wrap;gap:8px;">'
-            +       (serverOn ? '<button type="button" class="btn btn-outline" id="btn-open-data-folder">📁 Datenordner öffnen</button>' : '')
             +       ((serverOn || driveActive) ? '<button type="button" class="btn btn-primary" id="btn-create-backup">💾 Backup jetzt anlegen</button>' : '')
+            +       (serverOn ? '<button type="button" class="btn btn-outline" id="btn-open-data-folder">📁 Datenordner öffnen</button>' : '')
             +       '<button type="button" class="btn btn-soft" id="btn-export-json">⬇️ Alle Daten exportieren (JSON)</button>'
             +       '<label class="btn btn-outline" style="cursor:pointer;">⬆️ JSON-Backup importieren<input type="file" id="input-import-json" accept=".json,application/json" class="hidden"></label>'
             +     '</div>'
@@ -1363,28 +1364,91 @@
             +   '</section>'
             + '</div>'
 
-            + '<section class="card" style="margin-top:20px;display:flex;flex-direction:column;gap:14px;">'
-            +   '<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">'
-            +     '<div>'
-            +       '<h3 style="font-size:1.25rem;">🤖 Optionale Gemini-API (direktes Foto-Auslesen in der App)</h3>'
-            +       '<p class="page-subtitle">Komplett freiwillig: Funktioniert auf dem PC und auf dem Handy (Schlüssel bleibt lokal auf dem jeweiligen Gerät und wird niemals in Google Drive oder Exporte geschrieben).</p>'
-            +     '</div>'
-            +     '<span class="pill ' + (gCfg.configured ? 'pill-sage' : '') + '">' + (gCfg.configured ? ('✓ Aktiv (' + esc(gCfg.maskedKey) + ')') : 'Nicht eingerichtet') + '</span>'
+            // CATEGORY 3: VERBINDUNGEN & EINRICHTUNG (AT THE BOTTOM, COLLAPSIBLE!)
+            + '<div class="settings-category">'
+            +   '<div class="settings-cat-header">'
+            +     '<h3 class="settings-cat-title">🔗 Verbindungen &amp; Einrichtung</h3>'
+            +     '<span class="settings-cat-hint">Einmalig einrichten – zum Aufklappen einfach antippen</span>'
             +   '</div>'
-            +   '<form id="gemini-config-form" class="editor-grid" style="align-items:end;">'
-            +     '<div class="field"><label for="set-gemini-key">Gemini-API-Schlüssel (' + (serverOn ? 'gespeichert in <code>data/gemini.key.json</code>' : 'gespeichert nur lokal auf diesem Gerät') + ')</label><input type="password" id="set-gemini-key" class="input" placeholder="' + (gCfg.configured ? 'Neuen Schlüssel eingeben zum Überschreiben …' : 'AIza… (aus Google AI Studio)') + '" autocomplete="off"></div>'
-            +     '<div class="field"><label for="set-gemini-model">Gemini-Modell</label><select id="set-gemini-model" class="select">'
-            +       ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'].map(function (m) {
-                          return '<option value="' + m + '" ' + (gCfg.model === m ? 'selected' : '') + '>' + m + (m === 'gemini-2.5-flash' ? ' (Empfohlen – schnell &amp; günstig)' : '') + '</option>';
-                      }).join('')
-            +     '</select></div>'
-            +     '<div style="grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">'
-            +       '<button type="submit" class="btn btn-primary">💾 API-Einstellungen speichern</button>'
-            +       (gCfg.configured ? '<button type="button" class="btn btn-danger btn-sm" id="btn-clear-gemini-key">Schlüssel entfernen</button>' : '')
-            +       '<span style="font-size:0.82rem;color:var(--text-muted);">Hinweis: Dein Schlüssel wird niemals in Rezept-Exporte oder Google Drive geschrieben.</span>'
-            +     '</div>'
-            +   '</form>'
-            + '</section>';
+            +   '<div class="settings-stack">'
+
+            // 3A. Google Drive Sync
+            +     '<details class="card settings-accordion" id="details-gdrive" ' + (driveOpen ? 'open' : '') + '>'
+            +       '<summary>'
+            +         '<div>'
+            +           '<h3 style="font-size:1.12rem;margin:0;">☁️ Google Drive Sync (PC &amp; Android-Handy)</h3>'
+            +           '<p class="page-subtitle" style="margin-top:2px;">Eine einzige zentrale Datenbasis in deinem Google Drive (<code>MeinBackbuch/</code>).</p>'
+            +         '</div>'
+            +         '<div class="settings-acc-right">'
+            +           '<span class="pill ' + driveBadgeClass + '">' + esc(driveBadgeText) + '</span>'
+            +           '<span class="settings-acc-chevron" aria-hidden="true">▾</span>'
+            +         '</div>'
+            +       '</summary>'
+            +       '<div class="settings-acc-body">'
+            +         '<form id="gdrive-config-form" style="display:flex;flex-direction:column;gap:12px;">'
+            +           '<div class="field">'
+            +             '<label for="set-gdrive-client-id">Google OAuth Client-ID (Webanwendung – siehe <code>docs/GOOGLE_DRIVE_UND_HANDY_SETUP.md</code>)</label>'
+            +             '<input type="text" id="set-gdrive-client-id" class="input" placeholder="1234567890-xxxx.apps.googleusercontent.com" value="' + esc(dSt.clientId || '') + '">'
+            +             '<span style="font-size:0.78rem;color:var(--text-soft);">Aktuelle App-Adresse für Google Cloud „Autorisierte JavaScript-Ursprünge“: <code>' + esc(originHint) + '</code></span>'
+            +           '</div>'
+            +           '<div class="field">'
+            +             '<label for="set-gdrive-email-hint">Backbuch-Google-Konto (E-Mail-Adresse – verhindert falsches Standard-Konto auf dem Handy)</label>'
+            +             '<input type="email" id="set-gdrive-email-hint" class="input" placeholder="mein.backbuch@gmail.com" value="' + esc(dSt.preferredEmail || dSt.userEmail || '') + '" autocomplete="email">'
+            +             '<span style="font-size:0.78rem;color:var(--text-soft);">Trage hier die Gmail-Adresse deines Backbuch-Kontos ein, damit Google auf dem Handy nicht automatisch dein privates Hauptkonto auswählt.</span>'
+            +           '</div>'
+            +           '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">'
+            +             '<button type="submit" class="btn btn-primary" id="btn-gdrive-connect">' + (driveActive ? '🔄 Google-Konto wechseln / neu verbinden' : '☁️ Mit Google verbinden') + '</button>'
+            +             (driveActive ? '<button type="button" class="btn btn-soft" id="btn-gdrive-sync-now">🔄 Jetzt synchronisieren</button>' : '')
+            +             (driveActive && serverOn ? '<button type="button" class="btn btn-sage" id="btn-gdrive-migrate">📤 Lokale Rezepte &amp; Fotos nach Drive übertragen</button>' : '')
+            +             (dSt.enabled ? '<button type="button" class="btn btn-danger btn-sm" id="btn-gdrive-disconnect">Trennen (zurück zu Lokal)</button>' : '')
+            +           '</div>'
+            +           '<div id="gdrive-progress-box" class="alert-box alert-sage hidden"></div>'
+            +           (dSt.lastSyncedAt ? '<span style="font-size:0.82rem;color:var(--text-muted);">Letzte Synchronisation: ' + esc(dSt.lastSyncedAt) + '</span>' : '')
+            +         '</form>'
+            +       '</div>'
+            +     '</details>'
+
+            // 3B. Optionale Gemini-API (zukunftssicher mit Live-Modellabruf + Freitext)
+            +     '<details class="card settings-accordion" id="details-gemini" ' + (geminiOpen ? 'open' : '') + '>'
+            +       '<summary>'
+            +         '<div>'
+            +           '<h3 style="font-size:1.12rem;margin:0;">🤖 Optionale Gemini-API (1-Klick-Foto-Auslesen)</h3>'
+            +           '<p class="page-subtitle" style="margin-top:2px;">Freiwillig für direktes Handschrift-/Foto-Auslesen in der App – Schlüssel bleibt nur lokal auf diesem Gerät.</p>'
+            +         '</div>'
+            +         '<div class="settings-acc-right">'
+            +           '<span class="pill ' + (gCfg.configured ? 'pill-sage' : '') + '">' + (gCfg.configured ? ('✓ Aktiv · ' + esc(currentModel)) : 'Optional · Nicht eingerichtet') + '</span>'
+            +           '<span class="settings-acc-chevron" aria-hidden="true">▾</span>'
+            +         '</div>'
+            +       '</summary>'
+            +       '<div class="settings-acc-body">'
+            +         '<form id="gemini-config-form" style="display:flex;flex-direction:column;gap:14px;">'
+            +           '<div class="field">'
+            +             '<label for="set-gemini-key">Gemini-API-Schlüssel (' + (serverOn ? 'gespeichert in <code>data/gemini.key.json</code>' : 'gespeichert nur lokal auf diesem Gerät') + (gCfg.configured ? (' · aktuell: <code>' + esc(gCfg.maskedKey) + '</code>') : '') + ')</label>'
+            +             '<input type="password" id="set-gemini-key" class="input" placeholder="' + (gCfg.configured ? 'Neuen Schlüssel eingeben zum Überschreiben …' : 'AIza… (kostenlos über aistudio.google.com)') + '" autocomplete="off">'
+            +           '</div>'
+            +           '<div class="field">'
+            +             '<label for="set-gemini-model">Gemini-Modell (zukunftssicher – jederzeit live aktualisierbar)</label>'
+            +             '<div class="model-select-row">'
+            +               '<select id="set-gemini-model" class="select">' + modelOptionsHtml + '</select>'
+            +               '<button type="button" class="btn btn-soft" id="btn-fetch-gemini-models" title="Lädt alle aktuell für deinen API-Schlüssel verfügbaren Gemini-Modelle direkt von Google">🔄 Modelle live laden</button>'
+            +             '</div>'
+            +             '<span style="font-size:0.78rem;color:var(--text-soft);">' + (modelsFetchedAt ? ('Live-Modellliste von Google geladen am ' + esc(modelsFetchedAt) + ' (' + modelList.length + ' Modelle).') : 'Standardliste aktiv – klicke auf „Modelle live laden“, um immer alle aktuellen Google-Modelle für deinen Schlüssel abzurufen.') + '</span>'
+            +           '</div>'
+            +           '<div class="field ' + (useCustomModel ? '' : 'hidden') + '" id="set-gemini-model-custom-wrap">'
+            +             '<label for="set-gemini-model-custom">Eigener Modellname (für beliebige neue Google-Modelle)</label>'
+            +             '<input type="text" id="set-gemini-model-custom" class="input" placeholder="z. B. gemini-3-flash oder gemini-2.5-pro" value="' + esc(useCustomModel ? currentModel : '') + '">'
+            +           '</div>'
+            +           '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">'
+            +             '<button type="submit" class="btn btn-primary">💾 API-Einstellungen speichern</button>'
+            +             (gCfg.configured ? '<button type="button" class="btn btn-danger btn-sm" id="btn-clear-gemini-key">Schlüssel entfernen</button>' : '')
+            +             '<span style="font-size:0.8rem;color:var(--text-muted);">Wird niemals in Google Drive, Backups oder GitHub gespeichert.</span>'
+            +           '</div>'
+            +         '</form>'
+            +       '</div>'
+            +     '</details>'
+
+            +   '</div>'
+            + '</div>';
     }
 
     /* ============================================================
