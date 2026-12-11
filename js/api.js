@@ -145,13 +145,19 @@
                         notifyStatus(mode === 'gdrive-disconnected' ? 'error' : 'saved', mode === 'gdrive-disconnected' ? '☁️ Bitte verbinden' : 'Lokal gespeichert');
                         return normalizeState(parsed);
                     }
+                    if (parsed && parsed.initialized === false) {
+                        var initial = global.BackbuchSeed.createInitialState();
+                        await saveStateNow(initial);
+                        return initial;
+                    }
                 }
             } catch (e) {
-                console.warn('Fehler beim Laden vom Server, nutze Starterdaten:', e);
+                console.error('Fehler beim Laden vom Server (überschreibe bestehende Datei NICHT):', e);
+                notifyStatus('error', 'Ladefehler – bitte F5');
             }
-            var initial = global.BackbuchSeed.createInitialState();
-            await saveStateNow(initial);
-            return initial;
+            var fallbackCached = readCachedLocalState();
+            if (fallbackCached) return fallbackCached;
+            return global.BackbuchSeed.createInitialState();
         }
 
         // 3. Browser cache / PWA offline emergency read fallback
